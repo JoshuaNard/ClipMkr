@@ -6,11 +6,11 @@ Run `uv run alembic upgrade head` from apps/backend before starting the applicat
 
 | Table | Meaning |
 | --- | --- |
-| assets | UUID, original display name, size, SHA-256, processing state, duration, dimensions and stream metadata. Repeated uploads retain separate identities. |
+| assets | UUID, original display name, size, SHA-256, processing state, duration, dimensions and stream metadata. Downloaded media stores source, creator, licence, permission and URL in `provenance`. Repeated uploads retain separate identities. |
 | projects | Current project name and integer version. A conditional update rejects stale writes. |
 | versions | Immutable project name and ordered timeline JSON. The project UUID and version together are unique. Asset references in JSON are validated by the application. |
-| jobs | Import references an asset. Render references a project and version by composite foreign key. Includes progress, attempt, dispatch time, error and export size. The job UUID identifies its output. |
+| jobs | Import references an asset. Render references a project and version by composite foreign key. Plan stores the request and parsed brief in `plan` and references the project and version it created only after success. Includes progress, attempt, dispatch time, error and export size. The job UUID identifies its output. |
 
 All records use UUIDs and creation and update times in UTC. Originals, thumbnails and exports live in MEDIA_ROOT. Redis carries task identifiers and a short worker heartbeat. Database rows are authoritative. The API dispatcher checks for queued jobs every second, redelivers after five minutes if still queued and marks stalled running jobs failed after five minutes without progress checks. Conditional claims and attempt identifiers prevent duplicate workers from committing the same result. Retry restarts the same job. Cancellation invalidates a running attempt. The worker only exposes a successful file.
 
-The initial migration creates these four tables. Downgrading past it drops their contents. No approval or publishing tables exist yet.
+The initial migration creates these four tables. Downgrading past it drops their contents. Revision `39b8167c1af2` adds asset provenance and plan jobs. It rebuilds `jobs` to replace the unnamed check constraint, preserving import and render rows. Its downgrade deletes plan jobs and refuses to run while any asset has provenance, so rights records are never discarded. Restore a backup instead. No approval or publishing tables exist yet.

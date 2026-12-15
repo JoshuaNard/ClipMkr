@@ -7,12 +7,14 @@ Open [interactive API docs](http://127.0.0.1:8000/api/docs) or fetch `/api/opena
 | GET /health | Database check, worker heartbeat and storage usage and limits in bytes |
 | POST /assets | One multipart field named file. Returns 202 with the processing asset. Repeat for multiple files. |
 | GET /assets | Newest uploads first with metadata and import errors |
+| GET /sources | `local` followed by configured online sources, see [Sources](SOURCES.md) |
+| POST /prompts | Queue a prompt edit: `prompt`, optional `source`, `soundtrack_id`, `asset_ids` and IANA `timezone`. Returns 202 with a `plan` job. On success the job carries `project_id` and version 1. |
 | GET /assets/{id}/file or /thumbnail | Original or JPEG poster for a ready asset |
 | POST /projects | Create a project with a name and timeline. Returns version 1. |
 | GET /projects | Most recently edited projects first with current timelines |
 | PUT /projects/{id} | Save a new version. Include the current version alongside name and timeline. A stale write returns 409. |
 | POST /projects/{id}/render | Send the current version as JSON, e.g. `{"version": 2}`. Returns 202 with the queued job. |
-| GET /jobs | Import and render jobs newest first |
+| GET /jobs | Import, plan and render jobs newest first. Plan jobs include the parsed brief and planner messages. |
 | POST /jobs/{id}/cancel | Cancel queued or running work |
 | POST /jobs/{id}/retry | Requeue failed or cancelled work |
 | GET /events | Server-sent events. Each data message contains the current job array. Reconnect to receive a new snapshot. |
@@ -27,6 +29,7 @@ Example create request, replacing the sample UUID with a ready video asset from 
     "clips": [
       {"asset_id": "f251f6da-5da2-47ce-a0cc-b9aa49bd4644", "start": 0.2, "end": 1.6, "fit": "cover"}
     ],
+    "style": "clean",
     "soundtrack_id": null,
     "source_volume": 1,
     "music_volume": 0.35,
@@ -36,4 +39,4 @@ Example create request, replacing the sample UUID with a ready video asset from 
 }
 ```
 
-Trim times are fractional seconds. Use cover for a centered crop or contain for black padding. Gains are 0 to 1. Set soundtrack_id to an uploaded audio UUID. Up to 50 cuts, each at least 0.1 seconds, may total one hour. Empty projects are allowed until rendering. A job moves from queued to running and then succeeded or failed. Cancelled and failed work can return to queued. Import failures are also shown on the asset. Errors use the FastAPI detail field.
+Trim times are fractional seconds. Use cover for a centered crop or contain for black padding. Gains are 0 to 1. Style is clean, cinematic or punchy. Set soundtrack_id to an uploaded audio UUID. Remote assets carry `provenance` and are refused with 403 when their source is no longer permitted. Up to 50 cuts, each at least 0.1 seconds, may total one hour. Empty projects are allowed until rendering. A job moves from queued to running and then succeeded or failed. Cancelled and failed work can return to queued. Import failures are also shown on the asset. Errors use the FastAPI detail field.
