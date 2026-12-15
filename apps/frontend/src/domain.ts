@@ -1,0 +1,144 @@
+export type Asset = {
+  id: string;
+  name: string;
+  kind: "video" | "audio" | null;
+  status: "processing" | "ready" | "failed";
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+  has_audio: boolean;
+  size: number;
+  error: string | null;
+  created_at: string;
+};
+export type Clip = {
+  asset_id: string;
+  start: number;
+  end: number;
+  fit: "cover" | "contain";
+};
+export type Timeline = {
+  clips: Clip[];
+  soundtrack_id: string | null;
+  source_volume: number;
+  music_volume: number;
+  width: number;
+  height: number;
+};
+export type Draft = { name: string; timeline: Timeline };
+export type Project = Draft & {
+  id: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+export type Job = {
+  id: string;
+  kind: "render" | "import";
+  project_id: string | null;
+  asset_id: string | null;
+  version: number | null;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  progress: number;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+export type Health = {
+  worker_online: boolean;
+  storage_used: number;
+  storage_limit: number;
+  max_upload: number;
+};
+export const active = (job: Job) => ["queued", "running"].includes(job.status);
+export const outputs = [
+  [1080, 1920, "9:16 • Vertical"],
+  [720, 1280, "9:16 • Vertical"],
+  [1920, 1080, "16:9 • Landscape"],
+  [1080, 1080, "1:1 • Square"],
+  [1080, 1350, "4:5 • Portrait"],
+] as const;
+
+export function emptyDraft(): Draft {
+  return {
+    name: "",
+    timeline: {
+      clips: [],
+      soundtrack_id: null,
+      source_volume: 1,
+      music_volume: 0.3,
+      width: 1080,
+      height: 1920,
+    },
+  };
+}
+export function moveClip(clips: Clip[], from: number, to: number) {
+  if (
+    from === to ||
+    Math.min(from, to) < 0 ||
+    Math.max(from, to) >= clips.length
+  )
+    return clips;
+  const result = [...clips];
+  result.splice(to, 0, ...result.splice(from, 1));
+  return result;
+}
+export const duration = (clips: Clip[]) =>
+  clips.reduce((sum, c) => sum + c.end - c.start, 0);
+export function validate(timeline: Timeline, assets: Asset[]) {
+  const { clips, soundtrack_id } = timeline;
+  if (clips.length > 50) return "Use up to 50 clips.";
+  const ready = assets.filter((a) => a.status === "ready");
+  for (const [i, c] of clips.entries()) {
+    const asset = ready.find((a) => a.id === c.asset_id && a.kind === "video");
+    if (!asset?.duration)
+      return "Choose a ready video for clip " + (i + 1) + ".";
+    if (
+      !Number.isFinite(c.start) ||
+      !Number.isFinite(c.end) ||
+      c.start < 0 ||
+      c.end > asset.duration ||
+      c.end - c.start < 0.1 - 1e-9
+    )
+      return (
+        "Check the in and out points for clip " +
+        (i + 1) +
+        ". Keep at least 0.1 seconds between 0 and " +
+        asset.duration +
+        " seconds."
+      );
+  }
+  if (duration(clips) > 3600) return "Trim the timeline to one hour or less.";
+  if (
+    soundtrack_id &&
+    !ready.some((a) => a.id === soundtrack_id && a.kind === "audio")
+  )
+    return "Choose a ready audio track.";
+  return null;
+}
+export const bytes = (n: number) => {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(Math.max(n, 1)) / Math.log(1024)),
+  );
+  return Number((n / 1024 ** i).toFixed(1)) + " " + units[i];
+};
+export const time = (n: number) => {
+  if (!Number.isFinite(n) || n < 0) return "–:––";
+  const seconds = Math.floor(n);
+  return [
+    ...(seconds >= 3600 ? [Math.floor(seconds / 3600)] : []),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ]
+    .map((v) => String(v).padStart(2, "0"))
+    .join(":");
+};
+export const date = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });

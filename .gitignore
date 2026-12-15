@@ -1,0 +1,14 @@
+.env
+.venv/
+.data/
+data/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.coverage
+*.sqlite*
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store

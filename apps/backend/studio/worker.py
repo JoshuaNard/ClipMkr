@@ -1,0 +1,213 @@
+"""Durable job dispatch and processing. Broker messages contain UUIDs only."""
+
+import logging
+from datetime import timedelta
+from time import monotonic
+from typing import Any
+from uuid import UUID, uuid4
+
+from celery import Celery
+from celery.signals import heartbeat_sent, worker_ready
+from redis import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import or_, select, update
+
+from . import media, storage
+from .config import settings
+from .db import Asset, Job, Version, now, sessions
+from .schemas import Timeline
+
+celery = Celery("studio", broker=settings.redis_url)
+celery.conf.update(
+    worker_prefetch_multiplier=1,
+    task_acks_late=True,
+    task_ignore_result=True,
+    broker_connection_retry_on_startup=True,
+    task_publish_retry=False,
+    broker_transport_options={"socket_connect_timeout": 2, "socket_timeout": 2, "max_retries": 0},
+    task_serializer="json",
+    accept_content=["json"],
+)
+log = logging.getLogger("studio.jobs")
+heartbeat = Redis.from_url(
+    settings.redis_url, socket_connect_timeout=0.5, socket_timeout=0.5, retry_on_timeout=False
+)
+HEARTBEAT = "clipmkr:worker"
+
+
+@heartbeat_sent.connect
+@worker_ready.connect
+def mark_online(**kwargs: Any) -> None:
+    try:
+        heartbeat.set(HEARTBEAT, "online", ex=15)
+    except RedisError:
+        pass
+
+
+def online() -> bool:
+    try:
+        return bool(heartbeat.exists(HEARTBEAT))
+    except RedisError:
+        return False
+
+
+class Interrupted(Exception):
+    pass
+
+
+def dispatch() -> None:
+    """Republish stranded work. A conditional update fences duplicate deliveries."""
+    with sessions.begin() as db:
+        overdue = db.scalars(
+            select(Job)
+            .where(Job.status == "running", Job.updated_at < now() - timedelta(minutes=5))
+            .with_for_update()
+        )
+        for job in overdue:
+            job.status = "failed"
+            job.error = "The worker stopped responding. Retry the job."
+            if job.asset_id and (asset := db.get(Asset, job.asset_id)):
+                asset.status = "failed"
+                asset.error = job.error
+        pending = list(
+            db.scalars(
+                select(Job.id)
+                .where(
+                    Job.status == "queued",
+                    or_(
+                        Job.dispatched_at.is_(None),
+                        Job.dispatched_at < now() - timedelta(minutes=5),
+                    ),
+                )
+                .order_by(Job.created_at)
+                .limit(50)
+            )
+        )
+    for key in pending:
+        execute.apply_async(args=[str(key)], retry=False)
+        with sessions.begin() as db:
+            db.execute(
+                update(Job).where(Job.id == key, Job.status == "queued").values(dispatched_at=now())
+            )
+
+
+def run_render(job: Job, attempt: UUID) -> None:
+    with sessions() as db:
+        version = db.scalars(
+            select(Version).where(
+                Version.project_id == job.project_id, Version.version == job.version
+            )
+        ).one()
+        timeline = Timeline.model_validate(version.timeline)
+        clips = []
+        for spec in timeline.clips:
+            asset = db.get_one(Asset, spec.asset_id)
+            clips.append(
+                media.Clip(storage.original(asset), spec.start, spec.end, asset.has_audio, spec.fit)
+            )
+        soundtrack = (
+            storage.original(db.get_one(Asset, timeline.soundtrack_id))
+            if timeline.soundtrack_id
+            else None
+        )
+    last_check = 0.0
+
+    def progress(value: int) -> None:
+        nonlocal last_check
+        if value < 100 and monotonic() - last_check < 0.4:
+            return
+        last_check = monotonic()
+        with sessions.begin() as db:
+            if not db.execute(
+                update(Job)
+                .where(Job.id == job.id, Job.attempt == attempt, Job.status == "running")
+                .values(progress=min(99, max(1, value)))
+            ).rowcount:
+                raise Interrupted()
+        if storage.usage() > settings.storage_limit:
+            raise media.MediaError("Storage limit reached. Free space and retry.")
+
+    progress(1)
+    media.render(
+        clips,
+        soundtrack,
+        timeline.source_volume,
+        timeline.music_volume,
+        timeline.width,
+        timeline.height,
+        storage.output(attempt),
+        progress,
+    )
+
+
+@celery.task(name="studio.execute")
+def execute(key: str) -> None:
+    job_id = UUID(key)
+    attempt = uuid4()
+    with sessions.begin() as db:
+        claim = db.execute(
+            update(Job)
+            .where(Job.id == job_id, Job.status == "queued")
+            .values(status="running", progress=1, attempt=attempt)
+        )
+        if not claim.rowcount:
+            return
+        job = db.get_one(Job, job_id)
+    log.info('{"event":"job_start","job":"%s","kind":"%s"}', job_id, job.kind)
+    info = None
+    scratch = storage.output(attempt) if job.kind == "render" else storage.poster(attempt)
+    try:
+        if job.asset_id:
+            with sessions() as db:
+                path = storage.original(db.get_one(Asset, job.asset_id))
+            info = media.probe(path)
+            if info.kind == "video":
+                media.thumbnail(path, scratch)
+            if storage.usage() > settings.storage_limit:
+                raise media.MediaError("Storage limit reached. Free space and retry.")
+        else:
+            run_render(job, attempt)
+        with sessions.begin() as db:
+            done = db.execute(
+                update(Job)
+                .where(Job.id == job_id, Job.attempt == attempt, Job.status == "running")
+                .values(status="succeeded", progress=100)
+            )
+            if not done.rowcount:
+                return
+            if info and job.asset_id:
+                asset = db.get_one(Asset, job.asset_id)
+                asset.kind, asset.duration, asset.has_audio = (
+                    info.kind,
+                    info.duration,
+                    info.has_audio,
+                )
+                asset.width, asset.height = info.width, info.height
+                asset.status = "ready"
+                if info.kind == "video":
+                    scratch.replace(storage.poster(job.asset_id))
+            else:
+                db.get_one(Job, job_id).output_size = scratch.stat().st_size
+                scratch.replace(storage.output(job_id))
+        log.info('{"event":"job_complete","job":"%s"}', job_id)
+    except Interrupted:
+        return
+    except Exception as exc:
+        message = (
+            str(exc)
+            if isinstance(exc, media.MediaError)
+            else "Processing failed. Check worker configuration and storage."
+        )
+        log.error('{"event":"job_failed","job":"%s","error_type":"%s"}', job_id, type(exc).__name__)
+        with sessions.begin() as db:
+            failed = db.execute(
+                update(Job)
+                .where(Job.id == job_id, Job.attempt == attempt, Job.status == "running")
+                .values(status="failed", error=message)
+            )
+            if failed.rowcount and job.asset_id:
+                asset = db.get_one(Asset, job.asset_id)
+                asset.status = "failed"
+                asset.error = message
+    finally:
+        scratch.unlink(missing_ok=True)

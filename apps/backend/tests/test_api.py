@@ -1,0 +1,170 @@
+"""Exercise the HTTP contract against isolated storage and actual Celery task bodies."""
+
+import subprocess
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import Mock
+from uuid import UUID
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import create_engine
+
+from studio import db, media, worker
+from studio.config import settings
+from studio.main import app
+from studio.worker import dispatch
+
+VIDEO = Path(__file__).parent / "fixtures" / "crows.mp4"
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    engine = create_engine(f"sqlite:///{tmp_path}/test.sqlite")
+    db.Base.metadata.create_all(engine)
+    monkeypatch.setitem(db.sessions.kw, "bind", engine)
+    monkeypatch.setattr(settings, "media_root", tmp_path / "media")
+    monkeypatch.setattr(settings, "studio_password", None)
+    monkeypatch.setattr(worker, "dispatch", lambda: None)
+    monkeypatch.setattr(worker, "online", lambda: True)
+    with TestClient(app, backend_options={"use_uvloop": True}) as http:
+        yield http
+    engine.dispose()
+
+
+def test_access_and_publication_boundary(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert client.get("/api/health", headers={"Host": "untrusted.example"}).status_code == 400
+    assert (
+        client.post("/api/assets", headers={"Origin": "https://untrusted.example"}).status_code
+        == 403
+    )
+    assert client.post("/api/publish", json={"approved": True}).status_code == 404
+    assert client.get("/api/health").json()["worker_online"] is True
+    monkeypatch.setattr(settings, "studio_password", SecretStr("ephemeral-test-pass"))
+    assert client.get("/api/health").status_code == 401
+    assert client.get("/api/docs").status_code == 401
+    assert client.get("/api/health", auth=("studio", "ephemeral-test-pass")).status_code == 200
+
+
+def test_network_access_requires_credentials(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with TestClient(
+        app, client=("192.0.2.10", 4444), backend_options={"use_uvloop": True}
+    ) as remote:
+        assert remote.get("/api/assets").status_code == 403
+        monkeypatch.setattr(settings, "studio_password", SecretStr("temporary-test-secret"))
+        assert remote.get("/api/assets").status_code == 401
+        assert (
+            remote.get("/api/assets", auth=("studio", "temporary-test-secret")).status_code == 200
+        )
+
+
+def test_dispatch_recovers_after_broker_and_worker_failures(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with VIDEO.open("rb") as file:
+        assert client.post("/api/assets", files={"file": ("video.mp4", file)}).status_code == 202
+    key = client.get("/api/jobs").json()[0]["id"]
+    enqueue = Mock(side_effect=ConnectionError)
+    monkeypatch.setattr(worker.execute, "apply_async", enqueue)
+    with pytest.raises(ConnectionError):
+        dispatch()
+    enqueue.reset_mock(side_effect=True)
+    dispatch()
+    dispatch()
+    enqueue.assert_called_once_with(args=[key], retry=False)
+    with db.sessions.begin() as session:
+        job = session.get_one(db.Job, UUID(key))
+        job.status = "running"
+        job.updated_at = db.now() - timedelta(minutes=6)
+    dispatch()
+    assert client.get("/api/assets").json()[0]["status"] == "failed"
+    assert client.post(f"/api/jobs/{key}/retry").status_code == 202
+    worker.execute(key)
+    assert client.get("/api/assets").json()[0]["status"] == "ready"
+
+
+def test_invalid_upload_quota_cancel_retry(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert client.post("/api/assets", files={"file": ("list.m3u8", b"bad")}).status_code == 415
+    monkeypatch.setattr(settings, "max_storage_mb", 1)
+    assert (
+        client.post("/api/assets", files={"file": ("big.mp4", b"x" * 1100000)}).status_code == 507
+    )
+    response = client.post("/api/assets", files={"file": ("../../unsafe.mp4", b"not a video")})
+    assert response.status_code == 202
+    assert response.json()["name"] == "unsafe.mp4"
+    key = client.get("/api/jobs").json()[0]["id"]
+    url = f"/api/jobs/{key}"
+    assert client.post(url + "/cancel").json()["status"] == "cancelled"
+    worker.execute(key)
+    assert client.get("/api/jobs").json()[0]["status"] == "cancelled"
+    assert client.post(url + "/retry").json()["status"] == "queued"
+    assert client.post(url + "/retry").status_code == 409
+    worker.execute(key)
+    assert client.get("/api/jobs").json()[0]["status"] == "failed"
+    assert client.get(f"/api/assets/{response.json()['id']}/file").status_code == 404
+
+
+def test_versioned_render(client: TestClient, tmp_path: Path) -> None:
+    audio = tmp_path / "audio.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(VIDEO), "-vn", str(audio)], check=True)
+
+    def upload(name: str, path: Path) -> str:
+        with path.open("rb") as file:
+            response = client.post("/api/assets", files={"file": (name, file)})
+        assert response.status_code == 202
+        key = response.json()["id"]
+        worker.execute(client.get("/api/jobs").json()[0]["id"])
+        assert client.get(f"/api/assets/{key}/file").status_code == 200
+        return key
+
+    a, b, music = upload("one.mp4", VIDEO), upload("two.mp4", VIDEO), upload("audio.wav", audio)
+    assert client.get(f"/api/assets/{a}/thumbnail").content[:2] == b"\xff\xd8"
+    clips = [
+        dict(asset_id=a, start=0.25, end=1.25, fit="cover"),
+        dict(asset_id=b, start=0.5, end=1.25, fit="contain"),
+    ]
+    timeline = dict(
+        clips=clips,
+        soundtrack_id=music,
+        width=720,
+        height=1280,
+        source_volume=0.4,
+        music_volume=0.8,
+    )
+    data = dict(name="Morning birds", timeline=timeline)
+    project = client.post("/api/projects", json=data).json()
+    url = "/api/projects/" + project["id"]
+    clips.reverse()
+    assert client.put(url, json=dict(**data, version=1)).json()["version"] == 2
+    assert client.put(url, json=dict(**data, version=1)).status_code == 409
+    assert client.post(url + "/render", json={"version": 1}).status_code == 409
+    assert client.get("/api/projects").json()[0]["timeline"]["clips"][0]["asset_id"] == b
+    job = client.post(url + "/render", json={"version": 2}).json()
+    file_url = f"/api/jobs/{job['id']}/file"
+    assert client.get(file_url).status_code == 404
+    clips.pop()
+    assert client.put(url, json=dict(**data, version=2)).json()["version"] == 3
+    clips[0]["end"] = 400
+    assert client.put(url, json=dict(**data, version=3)).status_code == 422
+    worker.execute(job["id"])
+    done = client.get("/api/jobs").json()[0]
+    assert done["status"] == "succeeded", done
+    assert done["progress"] == 100 and done["version"] == 2
+    worker.execute(job["id"])
+    assert client.get("/api/jobs").json()[0] == done
+    assert client.get(file_url, headers={"Range": "bytes=0-9"}).status_code == 206
+    response = client.get(file_url + "?download=true")
+    assert response.headers["content-disposition"].startswith("attachment")
+    export = tmp_path / "export.mp4"
+    export.write_bytes(response.content)
+    info = media.probe(export)
+    assert (info.width, info.height) == (720, 1280)
+    assert info.has_audio and abs(info.duration - 1.75) < 0.1

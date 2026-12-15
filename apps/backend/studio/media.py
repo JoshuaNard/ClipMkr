@@ -1,0 +1,326 @@
+"""Local-only media inspection and timeline rendering. All paths come from storage."""
+
+import json
+import math
+import os
+import selectors
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+
+class MediaError(Exception):
+    """A safe message for the job record. Decoder errors may include private paths."""
+
+
+@dataclass(frozen=True, slots=True)
+class MediaInfo:
+    kind: Literal["video", "audio"]
+    duration: float
+    width: int | None
+    height: int | None
+    has_audio: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Clip:
+    path: Path
+    start: float
+    end: float
+    has_audio: bool
+    fit: Literal["cover", "contain"]
+
+
+# Apply before *every* input. Playlists, concat scripts, image sequences and network
+# protocols must never be opened, even when an uploaded file has a media extension.
+_INPUT = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,ogg,aac,aiff",
+    "-max_streams",
+    "16",
+    "-threads",
+    "2",
+]
+_FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
+
+
+def _run(args: list[str], message: str) -> bytes:
+    try:
+        return subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=45,
+        ).stdout
+    except FileNotFoundError as exc:
+        raise MediaError("Install FFmpeg and FFprobe on the worker.") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MediaError(message) from exc
+
+
+def probe(path: Path) -> MediaInfo:
+    """Prefer the timed video stream's duration over a longer audio track."""
+    result = _run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            *_INPUT,
+            "-show_entries",
+            "format=duration:stream=codec_type,duration,width,height:"
+            "stream_disposition=attached_pic:stream_side_data=rotation",
+            "-of",
+            "json",
+            "-i",
+            str(path.absolute()),
+        ],
+        "Unsupported or unreadable media. Try an MP4 video or a WAV or MP3 soundtrack.",
+    )
+    try:
+        metadata = json.loads(result)
+        streams = metadata["streams"]
+        video = next(
+            (
+                s
+                for s in streams
+                if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")
+            ),
+            None,
+        )
+        audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+        primary = video or audio
+        if not primary:
+            raise MediaError("No usable video or audio stream found.")
+        duration = float(primary.get("duration") or metadata["format"]["duration"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise MediaError("Media must have a positive, finite duration.")
+        if video:
+            width, height = int(video["width"]), int(video["height"])
+            if min(width, height) < 2 or max(width, height) > 8192 or width * height > 8192 * 4320:
+                raise MediaError("Unsupported frame size. Use a video up to 8K.")
+            # Match the display orientation applied by FFmpeg to e.g. phone footage.
+            if any(s.get("rotation", 0) % 180 == 90 for s in video.get("side_data_list", [])):
+                width, height = height, width
+            return MediaInfo("video", duration, width, height, audio is not None)
+        return MediaInfo("audio", duration, None, None, True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise MediaError("Could not determine the media format or duration.") from exc
+
+
+def thumbnail(path: Path, output: Path) -> None:
+    _run(
+        [
+            *_FFMPEG,
+            *_INPUT,
+            "-i",
+            str(path.absolute()),
+            "-map",
+            "0:V:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:480:force_original_aspect_ratio=decrease",
+            "-threads",
+            "1",
+            "-q:v",
+            "3",
+            "-f",
+            "image2",
+            "-update",
+            "1",
+            str(output.absolute()),
+        ],
+        "Could not decode the first video frame.",
+    )
+    if not output.is_file() or not output.stat().st_size:
+        raise MediaError("The video contains no decodable frames.")
+
+
+def _framing(fit: str, width: int, height: int) -> str:
+    if fit == "cover":
+        # Crop in source pixels first to avoid scaling ultra-wide frames to huge buffers.
+        ratio = f"({width}/{height})"
+        return (
+            f"crop=w='min(iw,iw*{ratio}/dar)':h='min(ih,ih*dar/{ratio})',"
+            f"scale={width}:{height},setsar=1"
+        )
+    if fit == "contain":
+        return (
+            f"scale=w='max(2,trunc(min({width},{height}*dar)/2)*2)'"
+            f":h='max(2,trunc(min({height},{width}/dar)/2)*2)',setsar=1,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
+        )
+    raise MediaError("Choose cover or contain for each clip.")
+
+
+def _encode(args: list[str], duration: float, progress: Callable[[int], None]) -> None:
+    """Poll even when FFmpeg is silent so stalled jobs can be cancelled."""
+    try:
+        process = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        raise MediaError("Could not start FFmpeg on this worker.") from exc
+
+    deadline = time.monotonic() + 300 + 20 * duration
+    percent = 0
+    pending = b""
+    try:
+        with selectors.DefaultSelector() as selector:
+            assert process.stdout is not None
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while process.poll() is None:
+                if time.monotonic() > deadline:
+                    raise MediaError("Rendering exceeded its time limit.")
+                if selector.select(timeout=1):
+                    chunk = os.read(process.stdout.fileno(), 4096)
+                    if not chunk:
+                        selector.unregister(process.stdout)
+                    pending += chunk
+                    *lines, pending = pending.split(b"\n")
+                    for line in lines:
+                        if line.startswith(b"out_time_us="):
+                            value = line.partition(b"=")[2]
+                            if value.isdigit():
+                                percent = max(percent, min(99, int(int(value) / 10000 / duration)))
+                progress(percent)
+            if process.returncode:
+                raise MediaError("Encoding failed. Check source files and available storage.")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+def render(
+    clips: list[Clip],
+    soundtrack: Path | None,
+    source_volume: float,
+    music_volume: float,
+    width: int,
+    height: int,
+    output: Path,
+    progress: Callable[[int], None],
+) -> None:
+    """Encode once, verify the partial file, then atomically expose the finished MP4."""
+    if not clips or not all(0 <= v <= 1 for v in (source_volume, music_volume)):
+        raise MediaError("A timeline needs video clips and valid audio levels.")
+    if not all(isinstance(n, int) and 2 <= n <= 4096 and n % 2 == 0 for n in (width, height)):
+        raise MediaError("Output dimensions must be even and between 2 and 4096.")
+
+    args = [*_FFMPEG, "-progress", "pipe:1", "-nostats", "-filter_complex_threads", "2"]
+    filters: list[str] = []
+    duration = 0.0
+    for i, clip in enumerate(clips):
+        if not 0 <= clip.start < clip.end or not math.isfinite(clip.end):
+            raise MediaError("Invalid clip boundaries.")
+        length = clip.end - clip.start
+        duration += length
+        # AVI indexes can point past reference frames. Decode forward for AVI,
+        # but use accurate input seeks for other containers to avoid decoding hours.
+        seek = clip.start if clip.path.suffix.lower() != ".avi" else 0.0
+        offset = clip.start - seek
+        args.extend(_INPUT)
+        if seek:
+            args.extend(["-ss", f"{seek:.6f}"])
+        args.extend(["-t", f"{length + offset:.6f}", "-i", str(clip.path.absolute())])
+        filters.append(
+            f"[{i}:V:0]trim=start={offset:.6f},setpts=PTS-STARTPTS,fps=30,"
+            f"{_framing(clip.fit, width, height)},"
+            f"format=yuv420p[v{i}]"
+        )
+        audio = (
+            f"[{i}:a:0]aresample=48000:first_pts=0,atrim=start={offset:.6f},asetpts=PTS-STARTPTS,apad"
+            if clip.has_audio
+            else "anullsrc=r=48000:cl=stereo"
+        )
+        filters.append(
+            f"{audio},atrim=duration={length:.6f},asetpts=PTS-STARTPTS,"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]"
+        )
+    streams = "".join(f"[v{i}][a{i}]" for i in range(len(clips)))
+    filters.append(f"{streams}concat=n={len(clips)}:v=1:a=1[outv][source]")
+    filters.append(f"[source]volume={source_volume:.6f}[original]")
+    audio_out = "[original]"
+    if soundtrack is not None:
+        # An infinite input loop can keep FFmpeg 6 running after the output closes.
+        # Bound repetitions by the timeline without caching the entire track in RAM.
+        track = probe(soundtrack)
+        if track.kind != "audio" or track.duration < 0.01:
+            raise MediaError("Select a valid audio file for the soundtrack.")
+        loops = max(0, math.ceil(duration / track.duration) - 1)
+        args.extend([*_INPUT, "-stream_loop", str(loops), "-i", str(soundtrack.absolute())])
+        filters.extend(
+            [
+                f"[{len(clips)}:a:0]aresample=48000,atrim=duration={duration:.6f},"
+                f"asetpts=PTS-STARTPTS,volume={music_volume:.6f}[music]",
+                "[original][music]amix=inputs=2:duration=first:normalize=0,"
+                "alimiter=limit=0.97:level=0:latency=1[mix]",
+            ]
+        )
+        audio_out = "[mix]"
+
+    with tempfile.TemporaryDirectory(dir=output.parent) as stage:
+        partial = Path(stage).absolute() / "render.mp4"
+        args.extend(
+            [
+                "-filter_complex",
+                ";".join(filters),
+                "-map",
+                "[outv]",
+                "-map",
+                audio_out,
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "2",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
+                "-r",
+                "30",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-t",
+                f"{duration:.6f}",
+                "-movflags",
+                "+faststart",
+                str(partial),
+            ]
+        )
+        _encode(args, duration, progress)
+        info = probe(partial)
+        if (
+            (info.width, info.height) != (width, height)
+            or not info.has_audio
+            or abs(info.duration - duration) > 0.15 + len(clips) / 30
+        ):
+            raise MediaError("The rendered video did not match the timeline.")
+        partial.replace(output)
+    progress(100)
