@@ -168,3 +168,121 @@ def test_versioned_render(client: TestClient, tmp_path: Path) -> None:
     info = media.probe(export)
     assert (info.width, info.height) == (720, 1280)
     assert info.has_audio and abs(info.duration - 1.75) < 0.1
+
+
+def upload_ready(client: TestClient, name: str, path: Path) -> str:
+    with path.open("rb") as file:
+        response = client.post("/api/assets", files={"file": (name, file)})
+    assert response.status_code == 202
+    worker.execute(client.get("/api/jobs").json()[0]["id"])
+    return response.json()["id"]
+
+
+def test_prompt_plan_to_export(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = tmp_path / "audio.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(VIDEO), "-vn", str(audio)], check=True)
+    clip = upload_ready(client, "Jayson Tatum Wizards 2026-01-04.mp4", VIDEO)
+    upload_ready(client, "Other player 2026-01-04.mp4", VIDEO)
+    song = upload_ready(client, "Virginia Beach.wav", audio)
+    monkeypatch.setattr(worker.planner.sources, "search", Mock(side_effect=AssertionError))
+
+    bad = client.post("/api/prompts", json={"prompt": "Edit of Tatum from https://x.example"})
+    assert bad.status_code == 422
+    assert client.post("/api/prompts", json={"prompt": "x", "asset_ids": [song]}).status_code == 422
+    assert client.get("/api/jobs").json()[0]["kind"] == "import"
+
+    brief = (
+        "Make a 2-second clean edit of Jayson Tatum against the Wizards on 2026-01-04 "
+        "from my library, use the song Virginia Beach."
+    )
+    job = client.post("/api/prompts", json={"prompt": brief})
+    assert job.status_code == 202
+    assert job.json()["project_id"] is None
+    worker.execute(job.json()["id"])
+    done = client.get("/api/jobs").json()[0]
+    assert done["status"] == "succeeded", done
+    assert done["plan"]["matched"] == 1 and done["version"] == 1
+    (project,) = client.get("/api/projects").json()
+    assert project["id"] == done["project_id"]
+    assert project["name"] == "Jayson Tatum vs Wizards · 2026-01-04"
+    timeline = project["timeline"]
+    assert timeline["style"] == "clean" and timeline["soundtrack_id"] == song
+    assert {c["asset_id"] for c in timeline["clips"]} == {clip}
+
+    url = "/api/projects/" + project["id"]
+    render = client.post(url + "/render", json={"version": 1}).json()
+    worker.execute(render["id"])
+    response = client.get(f"/api/jobs/{render['id']}/file")
+    assert response.status_code == 200
+    export = tmp_path / "prompt.mp4"
+    export.write_bytes(response.content)
+    info = media.probe(export)
+    assert info.has_audio and abs(info.duration - 2) < 0.1
+
+
+def test_prompt_cancel_and_missing_media(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload_ready(client, "Payton Pritchard.mp4", VIDEO)
+    brief = {"prompt": "Edit of Payton Pritchard from my library", "source": "local"}
+    key = client.post("/api/prompts", json=brief).json()["id"]
+
+    def cancel_midway(*args: object) -> list:
+        assert client.post(f"/api/jobs/{key}/cancel").status_code == 200
+        return []
+
+    monkeypatch.setattr(worker.planner, "assemble", Mock(side_effect=cancel_midway))
+    worker.execute(key)
+    assert client.get("/api/jobs").json()[0]["status"] == "cancelled"
+    assert client.get("/api/projects").json() == []
+
+    missing = {"prompt": "Edit of Payton Pritchard using the song Unknown Tune", "source": "local"}
+    key = client.post("/api/prompts", json=missing).json()["id"]
+    worker.execute(key)
+    failed = client.get("/api/jobs").json()[0]
+    assert failed["status"] == "failed" and "Unknown Tune" in failed["error"]
+    assert failed["project_id"] is None
+    assert client.get("/api/projects").json() == []
+
+
+def test_catalog_import_records_provenance_and_rechecks_rights(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources = worker.planner.sources
+    monkeypatch.setenv("MEDIA_CATALOGS", '{"team": "https://media.example.org/clips/index.json"}')
+    row = {
+        "title": "Carrion crows",
+        "creator": "Elfix",
+        "license": "CC0",
+        "permission": "public_domain",
+        "url": "https://media.example.org/clips/crows.mp4",
+    }
+    monkeypatch.setattr(sources, "_index", Mock(return_value=[row]))
+
+    def fetch(url: str, stream: object, limit: int, *, video: bool) -> int:
+        assert url == row["url"] and video
+        data = VIDEO.read_bytes()
+        stream.write(data)  # type: ignore[attr-defined]
+        return len(data)
+
+    monkeypatch.setattr(sources, "_fetch", fetch)
+    assert client.get("/api/sources").json() == ["local", "commons", "team"]
+    key = client.post("/api/prompts", json={"prompt": "2 second edit of crows from team"})
+    worker.execute(key.json()["id"])
+    done = client.get("/api/jobs").json()[0]
+    assert done["status"] == "succeeded", done
+    (asset,) = client.get("/api/assets").json()
+    assert asset["provenance"]["creator"] == "Elfix"
+    assert asset["provenance"]["source"] == "team"
+    assert asset["name"] == "Carrion crows.mp4"
+
+    # Removing the catalog revokes permission for drafts and pending renders alike.
+    url = f"/api/projects/{done['project_id']}/render"
+    render = client.post(url, json={"version": 1}).json()
+    monkeypatch.setenv("MEDIA_CATALOGS", "{}")
+    assert client.post(url, json={"version": 1}).status_code == 403
+    worker.execute(render["id"])
+    failed = next(j for j in client.get("/api/jobs").json() if j["id"] == render["id"])
+    assert failed["status"] == "failed" and "permission" in failed["error"]

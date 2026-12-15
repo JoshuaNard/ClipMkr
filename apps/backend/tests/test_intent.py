@@ -1,0 +1,129 @@
+"""Check the offline prompt grammar and the deterministic cut assembler."""
+
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from studio import planner, sources
+from studio.intent import LocalInterpreter
+from studio.schemas import EditSpec, PromptInput
+
+NOW = datetime(2026, 1, 5, 2, tzinfo=UTC)  # 21:00 on 4 January in New York
+
+
+def parse(prompt: str, **request: object) -> EditSpec:
+    data = PromptInput.model_validate({"prompt": prompt, "timezone": "America/New_York", **request})
+    return LocalInterpreter().parse(data, ["commons", "team"], NOW)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        (
+            "Make a 20-second punchy edit of Payton Pritchard.",
+            dict(subject="Payton Pritchard", duration=20, style="punchy", source="auto"),
+        ),
+        (
+            "Make me an edit of Jayson Tatum’s game last night against the Wizards, "
+            "make sure to use the song Virginia Beach.",
+            dict(
+                subject="Jayson Tatum",
+                opponent="Wizards",
+                event_date=date(2026, 1, 3),
+                song="Virginia Beach",
+            ),
+        ),
+        (
+            "cinematic highlights of Jaylen Brown vs the Knicks on 2026-01-02 set to Virginia Beach",
+            dict(
+                subject="Jaylen Brown",
+                opponent="Knicks",
+                event_date=date(2026, 1, 2),
+                song="Virginia Beach",
+                style="cinematic",
+            ),
+        ),
+        ("Make an edit of crows from my library", dict(subject="crows", source="local")),
+        (
+            "Edit of Tatum from wikimedia, 15 seconds, clean",
+            dict(subject="Tatum", source="commons", duration=15, style="clean"),
+        ),
+        ("Make a 2 min edit of Brown", dict(subject="Brown", duration=120)),
+        ("Best plays from Jayson Tatum", dict(source="auto")),
+        ("Tatum highlights from the Celtics game", dict(subject="Tatum", source="auto")),
+        ("Make an edit from my clips of Tatum", dict(subject="Tatum", source="local")),
+        ("Jrue Holiday with my soundtrack", dict(subject="Jrue Holiday", song=None)),
+    ],
+)
+def test_parse_brief(prompt: str, expected: dict[str, object]) -> None:
+    spec = parse(prompt).model_dump()
+    assert {key: spec[key] for key in expected} == expected
+
+
+@pytest.mark.parametrize(
+    ("prompt", "request_fields", "message"),
+    [
+        ("make an edit", {}, "Name a subject"),
+        ("Tatum yesterday and today", {}, "one game date"),
+        ("Pritchard from https://evil.example", {}, "instead of a URL"),
+        ("Pritchard from www.example.org", {}, "instead of a URL"),
+        ("Pritchard, source: youtube", {}, "isn't configured"),
+        ("Make a 5 min edit of Brown", {}, "between 1 and 120"),
+        ("Pritchard from commons", {"source": "team"}, "conflicts"),
+        ("Pritchard from commons", {"asset_ids": [uuid4()]}, "online source or the supplied"),
+        ("Pritchard", {"timezone": "Mars/Base"}, "valid time zone"),
+    ],
+)
+def test_reject_ambiguous_or_unsafe_briefs(
+    prompt: str, request_fields: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        parse(prompt, **request_fields)
+
+
+def test_selected_clips_restrict_to_library() -> None:
+    assert parse("Pritchard", asset_ids=[uuid4()]).source == "local"
+
+
+def video(duration: float) -> SimpleNamespace:
+    return SimpleNamespace(id=uuid4(), duration=duration)
+
+
+def test_assemble_alternates_sources_without_reusing_frames() -> None:
+    a, b = video(10), video(10)
+    spec = EditSpec(subject="x", duration=12, style="punchy")
+    clips = planner.assemble([a, b], spec, [])
+    assert sum(c.end - c.start for c in clips) == pytest.approx(12)
+    assert [c.asset_id for c in clips[:4]] == [a.id, b.id, a.id, b.id]
+    for asset in (a, b):
+        ranges = [(c.start, c.end) for c in clips if c.asset_id == asset.id]
+        assert all(prev[1] <= nxt[0] + 1e-9 for prev, nxt in zip(ranges, ranges[1:], strict=False))
+
+
+def test_assemble_snaps_cuts_to_beats_and_stops_at_available_footage() -> None:
+    spec = EditSpec(subject="x", duration=30, style="punchy")
+    clips = planner.assemble([video(20)], spec, [1.8, 3.9, 6.1])
+    assert clips[0].end == pytest.approx(1.8)
+    assert clips[1].end - clips[0].end == pytest.approx(2.1)
+    assert sum(c.end - c.start for c in clips) == pytest.approx(20)
+
+
+def test_permission_follows_current_catalog_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = dict(
+        source="team",
+        title="Crows",
+        url="https://media.example.org/clips/crows.mp4",
+        creator="Elfix",
+        license="CC0",
+        permission="licensed",
+    )
+    asset = SimpleNamespace(provenance=row)
+    assert planner.permitted(SimpleNamespace(provenance=None))
+    monkeypatch.setenv("MEDIA_CATALOGS", '{"team": "https://media.example.org/clips/index.json"}')
+    assert planner.permitted(asset)
+    assert not planner.permitted(SimpleNamespace(provenance={**row, "extra": 1}))
+    monkeypatch.setenv("MEDIA_CATALOGS", "{}")
+    assert not planner.permitted(asset)
+    assert sources.available() == ["commons"]
