@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
+  ArrowUpRight,
   Check,
   CircleAlert,
   Film,
@@ -202,6 +203,28 @@ export function AssetCard({
             <audio controls autoPlay src={"/api/assets/" + a.id + "/file"} />
           )}
           <p>Source preview requires a browser-compatible codec.</p>
+          {a.provenance && (
+            <div className="mt-4 break-words">
+              <strong>{a.provenance.title}</strong>
+              <p>
+                {[
+                  a.provenance.source,
+                  a.provenance.creator,
+                  a.provenance.license,
+                  a.provenance.permission,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              {a.provenance.url.startsWith("https://") && (
+                <Button variant="link" asChild className="px-0">
+                  <a href={a.provenance.url} target="_blank" rel="noreferrer">
+                    View source <ArrowUpRight />
+                  </a>
+                </Button>
+              )}
+            </div>
+          )}
         </Dialog>
       )}
     </div>
@@ -219,7 +242,13 @@ export function Download({ job }: { job: Job }) {
     </Button>
   );
 }
-export function JobRow({ job }: { job: Job }) {
+export function JobRow({
+  job,
+  detail = false,
+}: {
+  job: Job;
+  detail?: boolean;
+}) {
   const { projects, assets } = useStudio();
   const [show, setShow] = useState(false);
   const client = useQueryClient();
@@ -229,9 +258,12 @@ export function JobRow({ job }: { job: Job }) {
     onSuccess: () => client.invalidateQueries(),
   });
   const render = job.kind === "render";
-  const title = render
-    ? (projects.find((p) => p.id === job.project_id)?.name ?? "Render")
-    : (assets.find((a) => a.id === job.asset_id)?.name ?? "Import");
+  const plan = job.kind === "plan";
+  const title = plan
+    ? job.plan?.spec.subject || "Prompt edit"
+    : render
+      ? (projects.find((p) => p.id === job.project_id)?.name ?? "Render")
+      : (assets.find((a) => a.id === job.asset_id)?.name ?? "Import");
   const Icon = active(job)
     ? LoaderCircle
     : job.status === "succeeded"
@@ -248,12 +280,26 @@ export function JobRow({ job }: { job: Job }) {
           className={"status-icon " + (active(job) ? "animate-spin" : "")}
         />
         <div className="flex-1 min-w-0">
-          <strong className="block truncate" title={title}>
-            {title}
-          </strong>
+          {plan && !detail ? (
+            <Link
+              to={"/create?job=" + job.id}
+              className="block truncate hover:underline"
+              title={title}
+            >
+              {title}
+            </Link>
+          ) : (
+            <strong className="block truncate" title={title}>
+              {title}
+            </strong>
+          )}
           <p>
-            {render ? "Render • v" + job.version : "Import"} ·{" "}
-            {date(job.created_at)}
+            {plan
+              ? "Prompt edit"
+              : render
+                ? "Render • v" + job.version
+                : "Import"}{" "}
+            · {date(job.created_at)}
           </p>
         </div>
         <span className="status">
@@ -279,6 +325,10 @@ export function JobRow({ job }: { job: Job }) {
           >
             <RotateCw />
             Retry
+          </Button>
+        ) : plan && !detail ? (
+          <Button asChild variant="secondary" size="sm">
+            <Link to={"/create?job=" + job.id}>Review</Link>
           </Button>
         ) : render ? (
           <>

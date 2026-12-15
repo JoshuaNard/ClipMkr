@@ -1,5 +1,6 @@
 """Local-only media inspection and timeline rendering. All paths come from storage."""
 
+import array
 import json
 import math
 import os
@@ -144,6 +145,124 @@ def thumbnail(path: Path, output: Path) -> None:
         raise MediaError("The video contains no decodable frames.")
 
 
+def beats(path: Path, duration: float) -> list[float]:
+    """Return conservative beat markers from repeated audio onsets.
+
+    Weak or irregular rhythms return no markers. The estimator does not guess
+    downbeats, sections, or drops.
+    """
+    if not math.isfinite(duration) or duration <= 0:
+        raise MediaError("Choose an audio track with a known duration.")
+    info = probe(path)
+    if info.kind != "audio":
+        raise MediaError("Choose an audio track with an audio stream.")
+
+    sample_rate = 11_000
+    frame_samples = 220  # 20 ms
+    raw = _run(
+        [
+            *_FFMPEG,
+            *_INPUT,
+            "-i",
+            str(path.absolute()),
+            "-t",
+            f"{min(duration, 900.0):.3f}",
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        "Could not analyze the soundtrack audio.",
+    )
+    if len(raw) < frame_samples * 2 * 250:
+        return []
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - len(raw) % 2])
+    if samples.itemsize != 2:
+        raise MediaError("This worker cannot decode PCM audio samples.")
+
+    envelope: list[float] = []
+    for start in range(0, len(samples) - frame_samples + 1, frame_samples):
+        frame = samples[start : start + frame_samples]
+        envelope.append(math.sqrt(sum(sample * sample for sample in frame) / frame_samples))
+    if len(envelope) < 250:
+        return []
+
+    # Positive log-energy change above a short local floor approximates a
+    # broad-band onset envelope without adding a heavyweight DSP dependency.
+    loudness = [math.log1p(level) for level in envelope]
+    onset = [0.0] * len(loudness)
+    for index in range(5, len(loudness)):
+        floor = sum(loudness[index - offset] for offset in (2, 3, 4, 5)) / 4
+        onset[index] = max(0.0, loudness[index] - floor)
+    if max(onset, default=0.0) < 0.02:
+        return []
+    mean = sum(onset) / len(onset)
+    centered = [value - mean for value in onset]
+    variance = sum(value * value for value in centered) / len(centered)
+    if variance < 1e-7:
+        return []
+
+    frame_rate = sample_rate / frame_samples
+    min_lag = max(1, math.ceil(frame_rate * 0.30))
+    max_lag = min(math.floor(frame_rate * 1.50), len(centered) // 6)
+    if max_lag < min_lag:
+        return []
+    best_lag, best_score = 0, 0.0
+    for lag in range(min_lag, max_lag + 1):
+        count = len(centered) - lag
+        correlation = sum(centered[i] * centered[i - lag] for i in range(lag, len(centered)))
+        score = correlation / (count * variance)
+        if score > best_score:
+            best_lag, best_score = lag, score
+    if best_lag == 0 or best_score < 0.12:
+        return []
+    # Prefer the faster metrical interpretation when it has substantial support;
+    # accents every other beat commonly make the slower period look stronger.
+    half_lag = best_lag // 2
+    if half_lag >= min_lag:
+        count = len(centered) - half_lag
+        half_score = sum(
+            centered[i] * centered[i - half_lag] for i in range(half_lag, len(centered))
+        ) / (count * variance)
+        if half_score >= best_score * 0.55:
+            best_lag = half_lag
+
+    phase_scores: list[float] = []
+    for phase in range(best_lag):
+        hits = [
+            max(onset[max(0, index - 1) : min(len(onset), index + 2)])
+            for index in range(phase, len(onset), best_lag)
+        ]
+        phase_scores.append(sum(hits) / max(1, len(hits)))
+    phase = max(range(best_lag), key=phase_scores.__getitem__)
+    if phase_scores[phase] < mean + math.sqrt(variance):
+        return []
+    return [
+        round(index / frame_rate, 3)
+        for index in range(phase, len(onset), best_lag)
+        if index > 0 and index / frame_rate < min(duration, info.duration)
+    ]
+
+
+def _look(style: str) -> str | None:
+    if style == "clean":
+        return None
+    if style == "cinematic":
+        return "eq=contrast=1.08:saturation=0.92:brightness=-0.01,colorbalance=rs=-0.015:bs=0.02,vignette=PI/5"
+    if style == "punchy":
+        return "eq=contrast=1.14:saturation=1.22:brightness=0.01,unsharp=5:5:0.45:3:3:0"
+    raise MediaError("Choose the clean, cinematic, or punchy look.")
+
+
 def _framing(fit: str, width: int, height: int) -> str:
     if fit == "cover":
         # Crop in source pixels first to avoid scaling ultra-wide frames to huge buffers.
@@ -214,12 +333,14 @@ def render(
     height: int,
     output: Path,
     progress: Callable[[int], None],
+    style: Literal["clean", "cinematic", "punchy"] = "clean",
 ) -> None:
     """Encode once, verify the partial file, then atomically expose the finished MP4."""
     if not clips or not all(0 <= v <= 1 for v in (source_volume, music_volume)):
         raise MediaError("A timeline needs video clips and valid audio levels.")
     if not all(isinstance(n, int) and 2 <= n <= 4096 and n % 2 == 0 for n in (width, height)):
         raise MediaError("Output dimensions must be even and between 2 and 4096.")
+    look = _look(style)
 
     args = [*_FFMPEG, "-progress", "pipe:1", "-nostats", "-filter_complex_threads", "2"]
     filters: list[str] = []
@@ -240,6 +361,7 @@ def render(
         filters.append(
             f"[{i}:V:0]trim=start={offset:.6f},setpts=PTS-STARTPTS,fps=30,"
             f"{_framing(clip.fit, width, height)},"
+            f"{look + ',' if look else ''}"
             f"format=yuv420p[v{i}]"
         )
         audio = (

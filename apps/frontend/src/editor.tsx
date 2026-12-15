@@ -114,7 +114,9 @@ function EditForm({
   const assetsByName = assets.filter((a) =>
     a.name.toLowerCase().includes(search.trim().toLowerCase()),
   );
-  const job = jobs.find((j) => saved && j.project_id === saved.id);
+  const job = jobs.find(
+    (j) => j.kind === "render" && saved && j.project_id === saved.id,
+  );
   const dirty = !saved || name !== saved.name || t !== saved.timeline;
   const stale =
     !!project &&
@@ -349,6 +351,19 @@ function EditForm({
         <section className="panel inspector">
           <h2>Export settings</h2>
           <label>
+            Visual effects
+            <select
+              value={t.style ?? "clean"}
+              onChange={(e) =>
+                edit({ style: e.target.value as Timeline["style"] })
+              }
+            >
+              <option value="clean">Clean • No effects</option>
+              <option value="cinematic">Cinematic</option>
+              <option value="punchy">Punchy</option>
+            </select>
+          </label>
+          <label>
             Format
             <select
               value={t.width + "x" + t.height}
@@ -407,7 +422,7 @@ function EditForm({
             onChange={(music_volume) => edit({ music_volume })}
             disabled={!audio}
           />
-          <p>Render to hear the full mix.</p>
+          <p>Render to see effects and hear the full mix.</p>
         </section>
         <section className="panel timeline">
           <div className="row">

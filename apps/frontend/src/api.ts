@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Asset, Job, Project, Health } from "./domain";
@@ -52,6 +52,28 @@ export function useStudioData() {
     queryFn: () => api<Health>("/health"),
     refetchInterval: 10000,
   });
+
+  // Planning can create projects and import clips from outside the browser.
+  // Observe both event updates and the polling fallback, including fast jobs
+  // which may have finished before the first queue snapshot.
+  const finished = useRef(new Set<string>());
+  useEffect(() => {
+    if (!jobs.data) return;
+    const next = new Set(
+      jobs.data
+        .filter(
+          (j) =>
+            j.kind === "plan" &&
+            ["succeeded", "failed", "cancelled"].includes(j.status),
+        )
+        .map((j) => j.id + j.updated_at),
+    );
+    if ([...next].some((key) => !finished.current.has(key))) {
+      void client.invalidateQueries({ queryKey: ["assets"] });
+      void client.invalidateQueries({ queryKey: ["projects"] });
+    }
+    finished.current = next;
+  }, [jobs.data, client]);
 
   useEffect(() => {
     const events = new EventSource("/api/events");

@@ -3,14 +3,14 @@ import { create } from "zustand";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, CircleAlert, Upload, X } from "lucide-react";
 import { apiError } from "./api";
-import { bytes } from "./domain";
+import { bytes, type Asset } from "./domain";
 import { Button } from "./components/ui/button";
 
 const accepted =
   ".mp4,.mov,.m4v,.webm,.mkv,.avi,.mp3,.wav,.flac,.ogg,.oga,.ogv,.opus,.aac,.aiff,.aif,.m4a";
 
 function upload(file: File, onProgress: (n: number) => void) {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<Asset>((resolve, reject) => {
     const req = new XMLHttpRequest();
     req.open("POST", "/api/assets");
     req.responseType = "json";
@@ -20,7 +20,7 @@ function upload(file: File, onProgress: (n: number) => void) {
     };
     req.onload = () =>
       req.status >= 200 && req.status < 300
-        ? resolve()
+        ? resolve(req.response)
         : reject(new Error(apiError(req.response, req.status)));
     req.onerror = () => reject(new Error("Upload interrupted. Try again."));
     const data = new FormData();
@@ -28,9 +28,10 @@ function upload(file: File, onProgress: (n: number) => void) {
     req.send(data);
   });
 }
+type OnUpload = (asset: Asset) => void;
 type UploadState = {
-  add: (files: FileList | File[]) => void;
-  pending: File[];
+  add: (files: FileList | File[], onUploaded?: OnUpload) => void;
+  pending: { file: File; onUploaded?: OnUpload }[];
   current: { name: string; progress: number } | null;
   errors: string[];
   completed: number;
@@ -40,10 +41,13 @@ const useUploads = create<UploadState>((set) => ({
   current: null,
   errors: [],
   completed: 0,
-  add: (files) => {
+  add: (files, onUploaded) => {
     if (files.length === 0) return;
     set((state) => ({
-      pending: [...state.pending, ...files],
+      pending: [
+        ...state.pending,
+        ...Array.from(files, (file) => ({ file, onUploaded })),
+      ],
       completed: state.current ? state.completed : 0,
     }));
     void advance();
@@ -52,7 +56,7 @@ const useUploads = create<UploadState>((set) => ({
 async function advance() {
   const { current, pending } = useUploads.getState();
   if (current || !pending.length) return;
-  const [file, ...rest] = pending;
+  const [{ file, onUploaded }, ...rest] = pending;
   const update = (progress: number) =>
     useUploads.setState({ current: { name: file.name, progress } });
   useUploads.setState({ pending: rest });
@@ -65,7 +69,8 @@ async function advance() {
     )
       throw new Error("Choose a supported audio or video file.");
     if (file.size === 0) throw new Error("This file is empty.");
-    await upload(file, update);
+    const asset = await upload(file, update);
+    onUploaded?.(asset);
     useUploads.setState((s) => ({ completed: s.completed + 1 }));
   } catch (e) {
     useUploads.setState((s) => ({
@@ -82,9 +87,13 @@ async function advance() {
 export function ImportButton({
   children = "Import media",
   secondary = false,
+  soundtrack = false,
+  onUploaded,
 }: {
   children?: ReactNode;
   secondary?: boolean;
+  soundtrack?: boolean;
+  onUploaded?: OnUpload;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const add = useUploads((s) => s.add);
@@ -93,16 +102,23 @@ export function ImportButton({
       <input
         type="file"
         ref={input}
-        multiple
-        accept={accepted}
+        multiple={!soundtrack}
+        accept={
+          soundtrack
+            ? ".mp3,.wav,.flac,.ogg,.oga,.opus,.aac,.aiff,.aif,.m4a"
+            : accepted
+        }
         className="hidden"
-        aria-label="Select media files"
+        aria-label={
+          soundtrack ? "Select soundtrack file" : "Select media files"
+        }
         onChange={(event) => {
-          if (event.target.files) add(event.target.files);
+          if (event.target.files) add(event.target.files, onUploaded);
           event.target.value = "";
         }}
       />
       <Button
+        type="button"
         variant={secondary ? "secondary" : "default"}
         onClick={() => input.current?.click()}
       >
@@ -112,6 +128,8 @@ export function ImportButton({
     </>
   );
 }
+export const useUploading = () =>
+  useUploads((state) => !!state.current || state.pending.length > 0);
 export function UploadStatus() {
   const { current, pending, errors, completed } = useUploads();
   useEffect(() => {

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal, Self
 from uuid import UUID
 
@@ -7,6 +7,35 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
+
+
+Style = Literal["clean", "cinematic", "punchy"]
+
+
+class PromptInput(Input):
+    prompt: str = Field(min_length=2, max_length=1000)
+    source: str | None = Field(default=None, min_length=1, max_length=64)
+    soundtrack_id: UUID | None = None
+    asset_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    timezone: str = Field(default="UTC", min_length=1, max_length=100)
+
+
+class EditSpec(Input):
+    subject: str = Field(min_length=1, max_length=120)
+    opponent: str | None = Field(default=None, max_length=80)
+    event_date: date | None = None
+    song: str | None = Field(default=None, max_length=200)
+    source: str = "auto"
+    style: Style = "punchy"
+    duration: int = Field(default=30, ge=1, le=120)
+
+
+class Plan(Input):
+    request: PromptInput
+    spec: EditSpec
+    messages: list[str] = Field(default_factory=list)
+    matched: int = 0
+    beats: int = 0
 
 
 class ClipSpec(Input):
@@ -24,6 +53,7 @@ class ClipSpec(Input):
 
 class Timeline(Input):
     clips: list[ClipSpec] = Field(max_length=50)
+    style: Style = "clean"
     soundtrack_id: UUID | None = None
     source_volume: float = Field(default=1, ge=0, le=1)
     music_volume: float = Field(default=0.35, ge=0, le=1)
@@ -76,7 +106,17 @@ class ProjectView(Record):
     version: int
 
 
+class Attribution(BaseModel):
+    source: str
+    creator: str
+    license: str
+    permission: str
+    title: str
+    url: str
+
+
 class AssetView(Record):
+    provenance: Attribution | None = None
     name: str
     size: int
     sha256: str
@@ -90,7 +130,8 @@ class AssetView(Record):
 
 
 class JobView(Record):
-    kind: Literal["render", "import"]
+    kind: Literal["render", "import", "plan"]
+    plan: Plan | None = None
     status: Literal["queued", "running", "succeeded", "cancelled", "failed"]
     project_id: UUID | None
     version: int | None

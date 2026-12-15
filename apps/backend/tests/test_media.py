@@ -1,13 +1,16 @@
 """Exercise actual FFmpeg processing of the licensed footage in fixtures/."""
 
 import json
+import math
 import os
+import struct
 import subprocess
+import wave
 from pathlib import Path
 
 import pytest
 
-from studio.media import Clip, MediaError, probe, render, thumbnail
+from studio.media import Clip, MediaError, beats, probe, render, thumbnail
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -25,6 +28,71 @@ def test_probe_and_thumbnail(footage: Path, tmp_path: Path) -> None:
     poster = tmp_path / "poster.jpg"
     thumbnail(footage, poster)
     assert poster.read_bytes().startswith(b"\xff\xd8\xff")
+
+
+def make_pulsed_audio(path: Path, pulse_period: float | None) -> None:
+    """Create a repeatable DSP signal for detector tests, never a content fixture."""
+    rate, duration = 11_000, 6.0
+    frames = bytearray()
+    for index in range(int(rate * duration)):
+        seconds = index / rate
+        sample = int(500 * math.sin(2 * math.pi * 440 * seconds))
+        if pulse_period and seconds >= 0.1 and (seconds - 0.1) % pulse_period < 0.05:
+            sample += int(22_000 * math.sin(2 * math.pi * 1200 * seconds))
+        frames.extend(struct.pack("<h", max(-32768, min(32767, sample))))
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes(frames)
+
+
+def test_detect_repeated_beat_markers(tmp_path: Path) -> None:
+    track = tmp_path / "pulses.wav"
+    make_pulsed_audio(track, 0.5)
+    markers = beats(track, 6.0)
+    assert len(markers) >= 8
+    assert all(
+        b - a == pytest.approx(0.5, abs=0.04) for a, b in zip(markers, markers[1:], strict=False)
+    )
+
+
+def test_beat_detection_returns_no_markers_for_silence(tmp_path: Path) -> None:
+    track = tmp_path / "silence.wav"
+    make_pulsed_audio(track, None)
+    assert beats(track, 6.0) == []
+
+
+@pytest.mark.parametrize("style", ["clean", "cinematic", "punchy"])
+def test_supported_render_looks(footage: Path, tmp_path: Path, style: str) -> None:
+    output = tmp_path / f"{style}.mp4"
+    render(
+        [Clip(footage, 0, 0.5, True, "cover")],
+        None,
+        1,
+        0,
+        180,
+        320,
+        output,
+        lambda _: None,
+        style=style,
+    )
+    assert probe(output).duration == pytest.approx(0.5, abs=0.05)
+
+
+def test_unknown_render_look_is_rejected(footage: Path, tmp_path: Path) -> None:
+    with pytest.raises(MediaError, match="clean, cinematic, or punchy"):
+        render(
+            [Clip(footage, 0, 0.5, True, "cover")],
+            None,
+            1,
+            0,
+            180,
+            320,
+            tmp_path / "bad-look.mp4",
+            lambda _: None,
+            style="neon",
+        )
 
 
 def test_display_dimensions_for_phone_rotation(tmp_path: Path) -> None:

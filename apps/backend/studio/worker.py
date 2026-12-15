@@ -12,10 +12,10 @@ from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import or_, select, update
 
-from . import media, storage
+from . import media, planner, storage
 from .config import settings
-from .db import Asset, Job, Version, now, sessions
-from .schemas import Timeline
+from .db import Asset, Job, Project, Version, now, sessions
+from .schemas import Plan, Timeline
 
 celery = Celery("studio", broker=settings.redis_url)
 celery.conf.update(
@@ -102,14 +102,17 @@ def run_render(job: Job, attempt: UUID) -> None:
         clips = []
         for spec in timeline.clips:
             asset = db.get_one(Asset, spec.asset_id)
+            if not planner.permitted(asset):
+                raise media.MediaError("Source permission is unavailable. Replace this clip.")
             clips.append(
                 media.Clip(storage.original(asset), spec.start, spec.end, asset.has_audio, spec.fit)
             )
-        soundtrack = (
-            storage.original(db.get_one(Asset, timeline.soundtrack_id))
-            if timeline.soundtrack_id
-            else None
-        )
+        soundtrack = None
+        if timeline.soundtrack_id:
+            music = db.get_one(Asset, timeline.soundtrack_id)
+            if not planner.permitted(music):
+                raise media.MediaError("Soundtrack permission is unavailable. Replace this track.")
+            soundtrack = storage.original(music)
     last_check = 0.0
 
     def progress(value: int) -> None:
@@ -137,7 +140,58 @@ def run_render(job: Job, attempt: UUID) -> None:
         timeline.height,
         storage.output(attempt),
         progress,
+        style=timeline.style,
     )
+
+
+def run_plan(job: Job, attempt: UUID) -> None:
+    saved = Plan.model_validate(job.plan)
+    plan = Plan(spec=saved.spec, request=saved.request)
+    active = update(Job).where(Job.id == job.id, Job.attempt == attempt, Job.status == "running")
+
+    def progress(value: int) -> None:
+        with sessions.begin() as db:
+            if not db.execute(
+                active.values(progress=value, plan=plan.model_dump(mode="json"))
+            ).rowcount:
+                raise Interrupted()
+
+    try:
+        timeline = planner.build(plan, progress)
+    except media.MediaError:
+        # Keep useful diagnostics from each source for the failed request.
+        progress(95)
+        raise
+    name = plan.spec.subject
+    if plan.spec.opponent:
+        name += f" vs {plan.spec.opponent}"
+    if plan.spec.event_date:
+        name += f" · {plan.spec.event_date}"
+    # Create one version only if the attempt still owns the job. Roll back
+    # both inserts if cancellation or recovery won the race.
+    with sessions.begin() as db:
+        project = Project(name=name[:120])
+        db.add(project)
+        db.flush()
+        db.add(
+            Version(
+                project_id=project.id,
+                name=project.name,
+                version=1,
+                timeline=timeline.model_dump(mode="json"),
+            )
+        )
+        db.flush()
+        if not db.execute(
+            active.values(
+                status="succeeded",
+                progress=100,
+                project_id=project.id,
+                version=1,
+                plan=plan.model_dump(mode="json"),
+            )
+        ).rowcount:
+            raise Interrupted()
 
 
 @celery.task(name="studio.execute")
@@ -155,8 +209,13 @@ def execute(key: str) -> None:
         job = db.get_one(Job, job_id)
     log.info('{"event":"job_start","job":"%s","kind":"%s"}', job_id, job.kind)
     info = None
-    scratch = storage.output(attempt) if job.kind == "render" else storage.poster(attempt)
+    scratch = None
     try:
+        if job.kind == "plan":
+            run_plan(job, attempt)
+            log.info('{"event":"job_complete","job":"%s"}', job_id)
+            return
+        scratch = storage.output(attempt) if job.kind == "render" else storage.poster(attempt)
         if job.asset_id:
             with sessions() as db:
                 path = storage.original(db.get_one(Asset, job.asset_id))
@@ -210,4 +269,5 @@ def execute(key: str) -> None:
                 asset.status = "failed"
                 asset.error = message
     finally:
-        scratch.unlink(missing_ok=True)
+        if scratch is not None:
+            scratch.unlink(missing_ok=True)

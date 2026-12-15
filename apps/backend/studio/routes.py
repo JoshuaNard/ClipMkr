@@ -11,14 +11,16 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import storage, worker
+from . import intent, planner, sources, storage, worker
 from .config import settings
-from .db import Asset, Job, Project, Version, get_session, sessions
+from .db import Asset, Job, Project, Version, get_session, now, sessions
 from .schemas import (
     AssetView,
     JobView,
+    Plan,
     ProjectInput,
     ProjectView,
+    PromptInput,
     RenderInput,
     Timeline,
     UpdateProject,
@@ -86,6 +88,32 @@ def ready(db: Session, key: UUID) -> Asset:
     return asset
 
 
+@api.get("/sources")
+def list_sources() -> list[str]:
+    return ["local", *sources.available()]
+
+
+@api.post("/prompts", status_code=202)
+def prompt(data: PromptInput, db: Db) -> JobView:
+    try:
+        spec = intent.interpreter.parse(data, sources.available(), now())
+    except ValueError as exc:
+        raise HTTPException(
+            422,
+            "Check the date, subject, opponent and song length."
+            if hasattr(exc, "errors")
+            else str(exc),
+        ) from exc
+    if data.soundtrack_id and ready(db, data.soundtrack_id).kind != "audio":
+        raise HTTPException(422, "Select a ready audio file.")
+    if any(ready(db, key).kind != "video" for key in data.asset_ids):
+        raise HTTPException(422, "Select ready video clips.")
+    job = Job(kind="plan", plan=Plan(request=data, spec=spec).model_dump(mode="json"))
+    db.add(job)
+    db.commit()
+    return JobView.model_validate(job)
+
+
 @api.get("/assets/{key}/thumbnail")
 def thumbnail(key: UUID, db: Db) -> FileResponse:
     ready(db, key)
@@ -101,10 +129,14 @@ def source_file(key: UUID, db: Db) -> FileResponse:
 def validate_sources(db: Session, timeline: Timeline) -> None:
     for clip in timeline.clips:
         asset = ready(db, clip.asset_id)
+        if not planner.permitted(asset):
+            raise HTTPException(403, "Source permissions have changed. Replace the affected clip.")
         if asset.kind != "video" or not asset.duration or clip.end > asset.duration + 0.001:
             raise HTTPException(422, "Each trim must fit inside its source video.")
-    if timeline.soundtrack_id and ready(db, timeline.soundtrack_id).kind != "audio":
-        raise HTTPException(422, "Choose an audio file as the soundtrack.")
+    if timeline.soundtrack_id:
+        song = ready(db, timeline.soundtrack_id)
+        if song.kind != "audio" or not planner.permitted(song):
+            raise HTTPException(422, "Choose a permitted audio file as the soundtrack.")
 
 
 def snapshot(db: Session, project: Project, timeline: Timeline) -> ProjectView:

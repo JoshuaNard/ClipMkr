@@ -41,6 +41,7 @@ import { UploadStatus, useUploadRefresh } from "./upload";
 import { Button } from "./components/ui/button";
 import { Dashboard, Library, Projects, Jobs, SettingsPage } from "./pages";
 import { Editor } from "./editor";
+import { CreateEdit } from "./create";
 import "@fontsource-variable/inter";
 import "./style.css";
 
@@ -221,7 +222,7 @@ createRoot(document.getElementById("root")!).render(
           <Route element={<Layout />}>
             <Route index element={<Dashboard />} />
             <Route path="media" element={<Library />} />
-            <Route path="create" element={<Editor />} />
+            <Route path="create" element={<CreateEdit />} />
             <Route path="projects" element={<Projects />} />
             <Route path="edit" element={<Projects choose />} />
             <Route path="edit/:id" element={<Editor />} />

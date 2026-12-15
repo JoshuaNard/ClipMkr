@@ -10,6 +10,14 @@ export type Asset = {
   size: number;
   error: string | null;
   created_at: string;
+  provenance?: {
+    source: string;
+    title: string;
+    url: string;
+    creator: string;
+    license: string;
+    permission: string;
+  } | null;
 };
 export type Clip = {
   asset_id: string;
@@ -18,12 +26,36 @@ export type Clip = {
   fit: "cover" | "contain";
 };
 export type Timeline = {
+  style?: EditStyle;
   clips: Clip[];
   soundtrack_id: string | null;
   source_volume: number;
   music_volume: number;
   width: number;
   height: number;
+};
+export type EditStyle = "clean" | "cinematic" | "punchy";
+export type PromptRequest = {
+  prompt: string;
+  source: string | null;
+  soundtrack_id: string | null;
+  asset_ids: string[];
+  timezone: string;
+};
+export type Plan = {
+  request: PromptRequest;
+  spec: {
+    subject: string;
+    opponent: string | null;
+    event_date: string | null;
+    source: string;
+    song: string | null;
+    style: EditStyle;
+    duration: number;
+  };
+  messages: string[];
+  matched: number;
+  beats: number;
 };
 export type Draft = { name: string; timeline: Timeline };
 export type Project = Draft & {
@@ -34,7 +66,8 @@ export type Project = Draft & {
 };
 export type Job = {
   id: string;
-  kind: "render" | "import";
+  kind: "render" | "import" | "plan";
+  plan?: Plan | null;
   project_id: string | null;
   asset_id: string | null;
   version: number | null;
@@ -51,6 +84,16 @@ export type Health = {
   max_upload: number;
 };
 export const active = (job: Job) => ["queued", "running"].includes(job.status);
+export function projectReady(project: Project, assets: Asset[]) {
+  const ready = new Set(
+    assets.filter((a) => a.status === "ready").map((a) => a.id),
+  );
+  const { clips, soundtrack_id } = project.timeline;
+  return (
+    clips.every((clip) => ready.has(clip.asset_id)) &&
+    (!soundtrack_id || ready.has(soundtrack_id))
+  );
+}
 export const outputs = [
   [1080, 1920, "9:16 • Vertical"],
   [720, 1280, "9:16 • Vertical"],

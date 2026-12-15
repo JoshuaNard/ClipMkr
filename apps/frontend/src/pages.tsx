@@ -68,7 +68,7 @@ function JobList({ limit, category }: { limit?: number; category?: string }) {
     shown.map((j) => <JobRow job={j} key={j.id} />)
   ) : (
     <Empty icon={ListVideo} title="No jobs here">
-      Track imports and renders as they run.
+      Track uploads, prompt edits and renders as they run.
     </Empty>
   );
 }
@@ -112,7 +112,7 @@ export function Dashboard() {
         <div className="relative">
           <div className="eyebrow">Editing workspace</div>
           <h1>Start a new edit</h1>
-          <p>Trim your clips, mix a soundtrack, and export an MP4.</p>
+          <p>Describe an edit or build your own timeline.</p>
           <div className="row flex-wrap">
             <Button asChild>
               <Link to="/create">
@@ -253,7 +253,7 @@ export function Jobs() {
     <>
       <Heading
         title="Job queue"
-        detail="Follow uploads and renders, then preview or download completed exports."
+        detail="Follow imports, review prompt edits and download finished renders."
       >
         <select
           value={kind}
@@ -262,6 +262,7 @@ export function Jobs() {
         >
           <option value="all">All jobs</option>
           <option value="active">Active</option>
+          <option value="plan">Prompt edits</option>
           <option value="render">Renders</option>
           <option value="import">Imports</option>
         </select>

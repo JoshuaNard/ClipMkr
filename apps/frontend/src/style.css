@@ -825,6 +825,151 @@ dialog audio {
   border-color: #285146;
   color: var(--green);
 }
+.prompt-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(285px, 1fr);
+  align-items: start;
+  gap: 20px;
+  max-width: 1150px;
+}
+.brief,
+.plan-body,
+.preview-guide {
+  padding: clamp(16px, 2vw, 28px);
+}
+.brief label[for],
+.pick summary {
+  color: #f1f3fa;
+  font-size: 14px;
+  font-weight: 550;
+}
+.brief :is(label[for], summary) svg {
+  color: var(--accent);
+}
+.brief textarea,
+.brief #source {
+  width: 100%;
+  margin-top: 9px;
+}
+.brief textarea {
+  display: block;
+  min-height: 124px;
+  padding: 15px;
+  background: #11141a;
+  border: 1px solid #384359;
+  border-radius: 9px;
+  line-height: 1.6;
+  resize: vertical;
+  margin-bottom: 12px;
+}
+.brief textarea::placeholder {
+  color: #8993a7;
+}
+.brief p,
+.plan-body p,
+.preview-guide p {
+  margin-top: 8px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.brief .example {
+  padding: 4px 10px;
+  background: #222c40;
+  color: #acc6ff;
+  border-radius: 18px;
+  font-size: 12px;
+}
+.brief .example:hover {
+  background: #303f5e;
+}
+.pick {
+  border-block: 1px solid var(--line);
+  margin-top: 20px;
+}
+.pick[open] {
+  padding-bottom: 16px;
+}
+.pick summary {
+  padding: 16px 0;
+  cursor: pointer;
+}
+.pick[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.pick summary + p {
+  margin-top: 0;
+}
+.pick .choices {
+  max-height: 235px;
+  overflow-y: auto;
+  margin: 10px 0;
+}
+.choices label {
+  padding: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.choices label:hover,
+.choices label:has(:checked) {
+  background: #232e42;
+}
+.pick input[type="checkbox"] {
+  accent-color: #548bfe;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.preview-guide {
+  overflow: hidden;
+  padding-top: 0;
+}
+.preview-guide > div {
+  position: relative;
+  overflow: hidden;
+  margin: 0 calc(-1 * clamp(16px, 2vw, 28px)) 22px;
+  background: linear-gradient(115deg, #15213a, #193566);
+  aspect-ratio: 2.65;
+}
+.preview-guide .timeline-art {
+  width: 100%;
+  min-width: 0;
+  right: 0;
+  mask-image: none;
+}
+.preview-guide p {
+  font-size: 13px;
+  margin-top: 14px;
+}
+.plan-body {
+  border-top: 1px solid var(--line);
+}
+.plan-body dl {
+  margin: 12px 0;
+}
+.plan-body dl div {
+  padding: 7px 0;
+  font-size: 13px;
+  align-items: start;
+}
+.plan-body dt {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.plan-body dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1000px) {
+  .prompt-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preview-guide {
+    padding-top: 20px;
+  }
+  .preview-guide > div {
+    display: none;
+  }
+}
 @media (min-width: 901px) {
   .compact {
     --rail: 68px;
