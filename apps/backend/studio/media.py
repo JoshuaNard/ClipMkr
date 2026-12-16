@@ -36,6 +36,8 @@ class Clip:
     has_audio: bool
     fit: Literal["cover", "contain"]
     volume: float = 1.0
+    # Horizontal centre of the action (0 to 1) at source times, for tracked vertical crops.
+    focus: tuple[tuple[float, float], ...] = ()
 
 
 # Apply before *every* input. Playlists, concat scripts, image sequences and network
@@ -197,6 +199,33 @@ def analyze(path: Path, info: MediaInfo) -> dict[str, list[float]]:
     return {"scenes": scenes, "loudness": loudness}
 
 
+def frames(path: Path, start: float, duration: float, fps: float, width: int, height: int) -> bytes:
+    """Raw BGR frames, scaled to width x height, for object detection."""
+    return _run(
+        [
+            *_FFMPEG,
+            *_INPUT,
+            "-ss",
+            f"{start:.3f}",
+            "-t",
+            f"{duration:.3f}",
+            "-i",
+            str(path.absolute()),
+            "-map",
+            "0:V:0",
+            "-vf",
+            f"fps={fps},scale={width}:{height}",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "pipe:1",
+        ],
+        "Could not decode frames for reframing.",
+        60 + duration * 4,
+    )
+
+
 def pcm(path: Path, start: float, duration: float) -> bytes:
     """Mono 16 kHz signed 16-bit audio for speech recognition."""
     return _run(
@@ -342,7 +371,38 @@ def _look(style: str) -> str | None:
     raise MediaError("Choose the clean, cinematic, or punchy look.")
 
 
-def _framing(fit: str, width: int, height: int) -> str:
+def _track(focus: tuple[tuple[float, float], ...], offset: float) -> str:
+    """Piecewise-linear centre position in clip time, as an FFmpeg expression."""
+    points = [(max(0.0, s - offset), min(1.0, max(0.0, x))) for s, x in focus]
+    expr = f"{points[-1][1]:.4f}"
+    for (t0, x0), (t1, x1) in reversed(list(zip(points, points[1:], strict=False))):
+        if t1 > t0:
+            expr = f"if(lt(t,{t1:.3f}),{x0:.4f}+({x1 - x0:.4f})*(t-{t0:.3f})/{t1 - t0:.3f},{expr})"
+    return f"if(lt(t,{points[0][0]:.3f}),{points[0][1]:.4f},{expr})"
+
+
+def _transition(kind: str, index: int, count: int, length: float) -> str:
+    """Effects inside each cut, so transitions never shift captions or beats."""
+    if kind == "flash" and index:
+        return "fade=t=in:st=0:d=0.12:color=white,"
+    if kind == "dip":
+        edges = ["fade=t=in:st=0:d=0.2"] if index else []
+        if index < count - 1 and length > 0.5:
+            edges.append(f"fade=t=out:st={length - 0.2:.3f}:d=0.2")
+        return "".join(e + "," for e in edges)
+    if kind in {"cut", "flash", "dip"}:
+        return ""
+    raise MediaError("Choose a cut, flash or dip transition.")
+
+
+def _framing(fit: str, width: int, height: int, focus: tuple = (), offset: float = 0.0) -> str:
+    if fit == "cover" and focus:
+        ratio = f"({width}/{height})"
+        return (
+            f"crop=w='min(iw,iw*{ratio}/dar)':h='min(ih,ih*dar/{ratio})'"
+            f":x='max(0,min(iw-ow,({_track(focus, offset)})*iw-ow/2))':y='(ih-oh)/2',"
+            f"scale={width}:{height},setsar=1"
+        )
     if fit == "cover":
         # Crop in source pixels first to avoid scaling ultra-wide frames to huge buffers.
         ratio = f"({width}/{height})"
@@ -464,6 +524,7 @@ def render(
     captions: list[tuple[float, float, str]] | None = None,
     watermark: str | None = None,
     caption_color: str = "FFFFFF",
+    transition: Literal["cut", "flash", "dip"] = "cut",
 ) -> None:
     """Encode once, verify the partial file, then atomically expose the finished MP4."""
     if not clips or not all(0 <= v <= 1 for v in (source_volume, music_volume)):
@@ -490,8 +551,9 @@ def render(
         args.extend(["-t", f"{length + offset:.6f}", "-i", str(clip.path.absolute())])
         filters.append(
             f"[{i}:V:0]trim=start={offset:.6f},setpts=PTS-STARTPTS,fps=30,"
-            f"{_framing(clip.fit, width, height)},"
+            f"{_framing(clip.fit, width, height, clip.focus, clip.start)},"
             f"{look + ',' if look else ''}"
+            f"{_transition(transition, i, len(clips), length)}"
             f"format=yuv420p[v{i}]"
         )
         audio = (

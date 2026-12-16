@@ -167,5 +167,23 @@ def test_long_games_contribute_their_loudest_moments_in_order() -> None:
         id=uuid4(), duration=1000.0, analysis={"loudness": loudness, "scenes": []}
     )
     clips = planner.assemble([game], EditSpec(subject="x", duration=15, style="punchy"), [])
-    assert [round(c.start) for c in clips] == [100, 400, 700]
-    assert all(c.end - c.start == pytest.approx(5) for c in clips)
+    # Each cut keeps five seconds of play before the crowd surges and 1.5 after;
+    # the last one is trimmed from the front so the make still lands.
+    assert [(c.start, c.end) for c in clips] == [(95, 101.5), (395, 401.5), (699.5, 701.5)]
+
+
+def test_tracking_follows_plausible_ball_then_players() -> None:
+    from studio import vision
+
+    people = [(300.0, 500.0, 200.0), (500.0, 500.0, 200.0)]
+    detections = [
+        ([], 1000.0),  # ball found
+        ([], 1050.0),  # ball moves a little: follow it
+        (people, 1900.0),  # a 850-pixel jump is a false detection: use the players
+        (people, None),
+        (people, None),
+    ]
+    raw = vision.track(detections, 2000)
+    # The false detection at x=0.95 never pulls the camera towards it.
+    assert max(raw) < 0.55 and raw[-1] < raw[0]
+    assert all(abs(b - a) <= 0.12 + 1e-9 for a, b in zip(raw, raw[1:], strict=False))

@@ -116,6 +116,7 @@ def run_render(job: Job, attempt: UUID) -> None:
                     asset.has_audio,
                     spec.fit,
                     spec.volume,
+                    tuple(spec.focus),
                 )
             )
         soundtrack = None
@@ -155,6 +156,7 @@ def run_render(job: Job, attempt: UUID) -> None:
         captions=[(c.start, c.end, c.text) for c in timeline.captions],
         watermark=timeline.brand.watermark if timeline.brand else None,
         caption_color=timeline.brand.caption_color if timeline.brand else "FFFFFF",
+        transition=timeline.transition,
     )
 
 

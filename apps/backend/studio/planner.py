@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from . import media, sources, storage
+from . import media, sources, storage, vision
 from .config import settings
 from .db import Asset, sessions
 from .intent import words
@@ -191,8 +191,32 @@ def _spans(asset: Asset, spec: EditSpec, pace: float) -> list[tuple[float, float
     analysis = getattr(asset, "analysis", None)
     if analysis and duration > 3 * spec.duration:
         count = math.ceil(spec.duration / pace) + 2
-        return moments(duration, analysis, pace * 1.3, count)
+        return reactions(duration, analysis, count) or moments(
+            duration, analysis, pace * 1.3, count
+        )
     return [(0.0, duration)]
+
+
+def reactions(duration: float, analysis: dict, count: int) -> list[tuple[float, float]]:
+    """Windows around sudden crowd or commentary surges: the play before, the reaction after.
+
+    A made shot is followed within a second by a jump in loudness, so each window runs
+    from five seconds before the surge to 1.5 seconds after it.
+    """
+    loud = analysis.get("loudness", [])
+    surges = []
+    for i in range(6, len(loud)):
+        rise = loud[i] - sum(loud[i - 6 : i - 1]) / 5
+        if rise >= 6:
+            surges.append((rise + 0.2 * (loud[i] + 60), i))
+    picked: list[int] = []
+    # Strongest first; on a tie the earliest second is the onset.
+    for _, second in sorted(surges, key=lambda s: (-s[0], s[1])):
+        if all(abs(second - other) >= 8 for other in picked):
+            picked.append(second)
+            if len(picked) == count:
+                break
+    return [(max(0.0, s - 5.0), min(duration, s + 1.5)) for s in sorted(picked) if s - 5.0 >= 0]
 
 
 def assemble(videos: list[Asset], spec: EditSpec, beats: list[float]) -> list[ClipSpec]:
@@ -221,8 +245,14 @@ def assemble(videos: list[Asset], spec: EditSpec, beats: list[float]) -> list[Cl
             if remaining < 0.0999999:
                 spans[asset.id].pop(0)
                 continue
+            if asset.id in long_form:
+                # Keep the whole play: trim from the front so the make and reaction stay.
+                clips.append(ClipSpec(asset_id=asset.id, start=stop - remaining, end=stop))
+                elapsed += remaining
+                spans[asset.id].pop(0)
+                continue
             length = min(pace, remaining)
-            if remaining > pace + 0.2 or asset.id in long_form:
+            if remaining > pace + 0.2:
                 options = [
                     beat - elapsed
                     for beat in beats
@@ -235,10 +265,7 @@ def assemble(videos: list[Asset], spec: EditSpec, beats: list[float]) -> list[Cl
             end = min(start + length, stop)
             clips.append(ClipSpec(asset_id=asset.id, start=start, end=end))
             elapsed += end - start
-            if asset.id in long_form:
-                spans[asset.id].pop(0)  # one cut per moment
-            else:
-                spans[asset.id][0] = (end, stop)
+            spans[asset.id][0] = (end, stop)
         if before == len(clips):
             break
     return clips
@@ -272,10 +299,31 @@ def build(plan: Plan, progress: Callable[[int], None]) -> Timeline:
         plan.messages.append(
             f"Built {duration:.1f}s from the available footage within the 50-cut limit. Add more clips for a longer edit."
         )
+    by_id = {v.id: v for v in videos}
+    landscape = [
+        c for c in clips if (by_id[c.asset_id].width or 0) > (by_id[c.asset_id].height or 0)
+    ]
+    try:
+        for i, clip in enumerate(landscape):
+            progress(70 + 25 * i // len(landscape))
+            asset = by_id[clip.asset_id]
+            clip.focus = vision.focus(
+                storage.original(asset), clip.start, clip.end, asset.width, asset.height
+            )
+        if landscape:
+            plan.messages.append(f"Reframed {len(landscape)} landscape cuts to follow the action.")
+    except (media.MediaError, OSError, ImportError, RuntimeError) as exc:
+        # Reframing improves the cut but must never block it; centre crops still work.
+        for clip in landscape:
+            clip.focus = []
+        reason = str(exc) if isinstance(exc, media.MediaError) else "the detector is unavailable"
+        plan.messages.append(f"Used centre crops because {reason.rstrip('.')}.")
     progress(95)
     return Timeline(
         clips=clips,
         style=plan.spec.style,
+        transition={"clean": "cut", "cinematic": "dip", "punchy": "flash"}[plan.spec.style],
+        captions=captions(clips, {v.id: v.transcript for v in videos if v.transcript}),
         soundtrack_id=track.id if track else None,
         source_volume=0.2 if track else 1,
         music_volume=0.85,

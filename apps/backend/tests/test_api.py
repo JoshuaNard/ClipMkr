@@ -358,3 +358,57 @@ def test_auto_edit_plans_and_renders_without_review(client: TestClient, tmp_path
     export = tmp_path / "auto.mp4"
     export.write_bytes(client.get(f"/api/jobs/{jobs['render']['id']}/file").content)
     assert abs(media.probe(export).duration - 2) < 0.1
+
+
+def test_auto_edit_reframes_landscape_and_survives_detector_failure(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wide = tmp_path / "wide.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=3",
+            "-shortest",
+            "-pix_fmt",
+            "yuv420p",
+            str(wide),
+        ],
+        check=True,
+    )
+    clip = upload_ready(client, "Game.mp4", wide)
+    calls = []
+
+    def follow(path: Path, start: float, end: float, width: int, height: int) -> list:
+        calls.append((width, height))
+        return [(start, 0.2), (end, 0.8)]
+
+    monkeypatch.setattr(worker.planner.vision, "focus", follow)
+    request = {"prompt": "2-second highlight edit", "asset_ids": [clip], "render": True}
+    worker.execute(client.post("/api/prompts", json=request).json()["id"])
+    plan = next(j for j in client.get("/api/jobs").json() if j["kind"] == "plan")
+    assert calls == [(320, 180)] and "Reframed 1" in plan["plan"]["messages"][-1]
+    project = client.get("/api/projects").json()[0]
+    assert project["timeline"]["clips"][0]["focus"][0] == [0.0, 0.2]
+    assert project["timeline"]["transition"] == "flash"
+    render = next(j for j in client.get("/api/jobs").json() if j["kind"] == "render")
+    worker.execute(render["id"])
+    assert client.get(f"/api/jobs/{render['id']}/file").status_code == 200
+
+    def broken(*args: object) -> list:
+        raise media.MediaError("Could not decode frames for reframing.")
+
+    monkeypatch.setattr(worker.planner.vision, "focus", broken)
+    job = client.post("/api/prompts", json={**request, "render": False}).json()
+    worker.execute(job["id"])
+    done = next(j for j in client.get("/api/jobs").json() if j["id"] == job["id"])
+    assert done["status"] == "succeeded"
+    assert "centre crops" in done["plan"]["messages"][-1]

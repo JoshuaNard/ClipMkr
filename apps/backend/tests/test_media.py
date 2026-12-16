@@ -353,3 +353,100 @@ def test_render_burns_in_captions(footage: Path, tmp_path: Path) -> None:
     text = make("text.mp4", [(0.0, 1.0, "Crows {\\b0} say \\N 'caw'")])
     assert probe(text).duration == pytest.approx(1, abs=0.05)
     assert frame(plain) != frame(text)
+
+
+def halves(tmp_path: Path) -> Path:
+    """A generated landscape frame: red on the left half, blue on the right."""
+    video = tmp_path / "halves.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=320x180:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=320x180:d=2",
+            "-filter_complex",
+            "[0][1]hstack",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        check=True,
+    )
+    return video
+
+
+def rgb(path: Path, at: float) -> tuple[int, int, int]:
+    pixel = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            str(at),
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=1:1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    return pixel[0], pixel[1], pixel[2]
+
+
+def test_cover_crop_follows_focus(tmp_path: Path) -> None:
+    video = halves(tmp_path)
+    output = tmp_path / "tracked.mp4"
+    # Pan from the red half to the blue half over the cut.
+    render(
+        [Clip(video, 0.5, 1.5, False, "cover", 1, ((0.5, 0.1), (1.5, 0.9)))],
+        None,
+        1,
+        0,
+        180,
+        320,
+        output,
+        lambda _: None,
+    )
+    start, end = rgb(output, 0.05), rgb(output, 0.95)
+    assert start[0] > 200 and start[2] < 60
+    assert end[2] > 200 and end[0] < 60
+
+
+def test_transitions_mark_each_cut(footage: Path, tmp_path: Path) -> None:
+    def make(kind: str) -> Path:
+        output = tmp_path / f"{kind}.mp4"
+        clips = [Clip(footage, 0, 1, True, "cover"), Clip(footage, 1, 2, True, "cover")]
+        render(clips, None, 1, 0, 180, 320, output, lambda _: None, transition=kind)
+        return output
+
+    cut, flash, dip = make("cut"), make("flash"), make("dip")
+    assert probe(flash).duration == pytest.approx(2, abs=0.05)
+    assert sum(rgb(flash, 1.02)) > sum(rgb(cut, 1.02)) + 100
+    assert sum(rgb(dip, 1.02)) < sum(rgb(cut, 1.02)) - 60
+    with pytest.raises(MediaError, match="cut, flash or dip"):
+        render(
+            [Clip(footage, 0, 1, True, "cover")],
+            None,
+            1,
+            0,
+            180,
+            320,
+            tmp_path / "x.mp4",
+            lambda _: None,
+            transition="spin",
+        )

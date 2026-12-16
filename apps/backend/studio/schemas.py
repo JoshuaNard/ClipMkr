@@ -79,6 +79,10 @@ class ClipSpec(Input):
     end: float = Field(gt=0)
     fit: Literal["cover", "contain"] = "cover"
     volume: float = Field(default=1, ge=0, le=1)
+    # Source-time keyframes of the action's horizontal centre (0 to 1) for cover crops.
+    focus: list[tuple[float, Annotated[float, Field(ge=0, le=1)]]] = Field(
+        default_factory=list, max_length=400
+    )
 
     @model_validator(mode="after")
     def valid_trim(self) -> Self:
@@ -104,6 +108,7 @@ class Timeline(Input):
     style: Style = "clean"
     captions: list[Caption] = Field(default_factory=list, max_length=1000)
     brand: BrandStyle | None = None
+    transition: Literal["cut", "flash", "dip"] = "cut"
     soundtrack_id: UUID | None = None
     source_volume: float = Field(default=1, ge=0, le=1)
     music_volume: float = Field(default=0.35, ge=0, le=1)
