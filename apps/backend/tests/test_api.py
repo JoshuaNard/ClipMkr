@@ -1,6 +1,7 @@
 """Exercise the HTTP contract against isolated storage and actual Celery task bodies."""
 
 import subprocess
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import pytest
 from conftest import VIDEO, upload_ready
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from sqlalchemy import select
 
 from studio import db, media, worker
 from studio.config import settings
@@ -319,3 +321,25 @@ def test_shorts_and_transcript_search(client: TestClient) -> None:
     assert timeline["clips"][0]["end"] == pytest.approx(2.5, abs=0.05)
     assert [c["text"] for c in timeline["captions"]] == ["What a block"]
     assert client.post(f"/api/assets/{key}/shorts", json={"count": 11}).status_code == 422
+
+
+def test_long_analysis_keeps_import_alive(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 2-hour video takes minutes to analyze; the stall check must not fail it meanwhile."""
+    monkeypatch.setattr(worker, "KEEP_ALIVE", 0.05)
+    real = media.analyze
+
+    def slow(path: Path, info: media.MediaInfo) -> dict:
+        with db.sessions.begin() as session:
+            job = session.scalars(select(db.Job)).one()
+            job.updated_at = db.now() - timedelta(minutes=6)
+        time.sleep(0.3)
+        dispatch()  # the stall check runs here, mid-analysis
+        return real(path, info)
+
+    monkeypatch.setattr(media, "analyze", slow)
+    monkeypatch.setattr(worker.execute, "apply_async", Mock())
+    upload_ready(client, "Two hours.mp4", VIDEO)
+    assert client.get("/api/jobs").json()[0]["status"] == "succeeded"
+    assert client.get("/api/assets").json()[0]["analyzed"] is True

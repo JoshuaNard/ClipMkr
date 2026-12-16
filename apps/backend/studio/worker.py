@@ -2,6 +2,9 @@
 
 import hashlib
 import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from time import monotonic
 from typing import Any
@@ -205,6 +208,32 @@ def run_plan(job: Job, attempt: UUID) -> None:
             raise Interrupted()
 
 
+KEEP_ALIVE = 60.0
+
+
+@contextmanager
+def keep_alive(job_id: UUID, attempt: UUID) -> Iterator[None]:
+    """Touch a running job during long silent steps so the stall check doesn't fail it."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(KEEP_ALIVE):
+            with sessions.begin() as db:
+                db.execute(
+                    update(Job)
+                    .where(Job.id == job_id, Job.attempt == attempt, Job.status == "running")
+                    .values(updated_at=now())
+                )
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 def run_transcribe(job: Job, attempt: UUID) -> None:
     with sessions() as db:
         asset = db.get_one(Asset, job.asset_id)
@@ -216,7 +245,8 @@ def run_transcribe(job: Job, attempt: UUID) -> None:
             if not db.execute(active.values(progress=max(1, value))).rowcount:
                 raise Interrupted()
 
-    result = transcribe.transcribe(path, duration, progress)
+    with keep_alive(job.id, attempt):
+        result = transcribe.transcribe(path, duration, progress)
     with sessions.begin() as db:
         if not db.execute(active.values(status="succeeded", progress=100)).rowcount:
             raise Interrupted()
@@ -253,7 +283,8 @@ def execute(key: str) -> None:
             if info.kind == "video":
                 media.thumbnail(path, scratch)
             try:
-                analysis = media.analyze(path, info)
+                with keep_alive(job.id, attempt):
+                    analysis = media.analyze(path, info)
             except media.MediaError:
                 # Scenes and loudness only improve long-form picks; keep the import usable.
                 log.warning('{"event":"analysis_failed","job":"%s"}', job_id)
