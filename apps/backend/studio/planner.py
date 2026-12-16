@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from tempfile import TemporaryFile
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -14,7 +14,7 @@ from . import media, sources, storage
 from .config import settings
 from .db import Asset, sessions
 from .intent import words
-from .schemas import ClipSpec, EditSpec, Plan, Timeline
+from .schemas import Caption, ClipSpec, EditSpec, Plan, Timeline
 
 
 def permitted(asset: Asset) -> bool:
@@ -257,3 +257,27 @@ def build(plan: Plan, progress: Callable[[int], None]) -> Timeline:
         source_volume=0.2 if track else 1,
         music_volume=0.85,
     )
+
+
+def captions(clips: list[ClipSpec], transcripts: dict[UUID, dict]) -> list[Caption]:
+    """Map transcript words inside each cut to output time, three words per caption at most."""
+    result: list[Caption] = []
+    offset = 0.0
+    for clip in clips:
+        transcript = transcripts.get(clip.asset_id) or {}
+        group: list[list] = []
+        for segment in transcript.get("segments", []):
+            words = [w for w in segment["words"] if w[0] >= clip.start and w[1] <= clip.end]
+            # Flush at each segment end as well as every third word.
+            for i, word in enumerate(words):
+                group.append(word)
+                if len(group) == 3 or i == len(words) - 1:
+                    text = " ".join(w[2] for w in group)
+                    start, end = group[0][0] - clip.start, group[-1][1] - clip.start
+                    if end > start and text:
+                        result.append(
+                            Caption(start=offset + start, end=offset + end, text=text[:200])
+                        )
+                    group = []
+        offset += clip.end - clip.start
+    return result[:1000]

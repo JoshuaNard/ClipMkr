@@ -1171,3 +1171,15 @@ dialog audio {
     transition: none !important;
   }
 }
+.captions {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.captions .caption {
+  margin-top: 8px;
+}
+.captions .caption input {
+  flex: 1;
+  min-width: 0;
+}

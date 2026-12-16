@@ -105,7 +105,14 @@ def run_render(job: Job, attempt: UUID) -> None:
             if not planner.permitted(asset):
                 raise media.MediaError("Source permission is unavailable. Replace this clip.")
             clips.append(
-                media.Clip(storage.original(asset), spec.start, spec.end, asset.has_audio, spec.fit)
+                media.Clip(
+                    storage.original(asset),
+                    spec.start,
+                    spec.end,
+                    asset.has_audio,
+                    spec.fit,
+                    spec.volume,
+                )
             )
         soundtrack = None
         if timeline.soundtrack_id:
@@ -141,6 +148,7 @@ def run_render(job: Job, attempt: UUID) -> None:
         storage.output(attempt),
         progress,
         style=timeline.style,
+        captions=[(c.start, c.end, c.text) for c in timeline.captions],
     )
 
 

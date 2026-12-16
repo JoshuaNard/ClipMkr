@@ -308,3 +308,48 @@ def test_analyze_finds_scene_cut_and_loudness(footage: Path, tmp_path: Path) -> 
     result = analyze(footage, probe(footage))
     assert result["scenes"] == [] and len(result["loudness"]) == 3
     assert all(-90 <= level <= 0 for level in result["loudness"])
+
+
+def frame(path: Path) -> bytes:
+    return subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            "0.3",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
+def test_render_burns_in_captions(footage: Path, tmp_path: Path) -> None:
+    def make(name: str, captions: list | None) -> Path:
+        output = tmp_path / name
+        render(
+            [Clip(footage, 0, 1, True, "cover", 0.0)],
+            None,
+            1,
+            0,
+            180,
+            320,
+            output,
+            lambda _: None,
+            captions=captions,
+        )
+        return output
+
+    plain = make("plain.mp4", None)
+    text = make("text.mp4", [(0.0, 1.0, "Crows {\\b0} say \\N 'caw'")])
+    assert probe(text).duration == pytest.approx(1, abs=0.05)
+    assert frame(plain) != frame(text)

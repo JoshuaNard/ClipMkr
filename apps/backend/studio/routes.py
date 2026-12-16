@@ -16,6 +16,7 @@ from .config import settings
 from .db import Asset, Job, Project, Version, get_session, now, sessions
 from .schemas import (
     AssetView,
+    Caption,
     JobView,
     Plan,
     ProjectInput,
@@ -128,6 +129,13 @@ def start_transcribe(key: UUID, db: Db) -> JobView:
     db.add(job)
     db.commit()
     return JobView.model_validate(job)
+
+
+@api.post("/captions")
+def make_captions(timeline: Timeline, db: Db) -> list[Caption]:
+    ids = {clip.asset_id for clip in timeline.clips}
+    found = db.scalars(select(Asset).where(Asset.id.in_(ids))).all()
+    return planner.captions(timeline.clips, {a.id: a.transcript for a in found if a.transcript})
 
 
 @api.get("/assets/{key}/thumbnail")

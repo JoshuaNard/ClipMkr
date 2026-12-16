@@ -127,3 +127,18 @@ def test_permission_follows_current_catalog_settings(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("MEDIA_CATALOGS", "{}")
     assert not planner.permitted(asset)
     assert sources.available() == ["commons"]
+
+
+def test_captions_follow_cuts_in_output_time() -> None:
+    a, b = uuid4(), uuid4()
+    words = [[0.5, 0.8, "one"], [0.9, 1.2, "two"], [1.3, 1.6, "three"], [1.7, 2.0, "four"]]
+    transcripts = {a: {"segments": [{"words": words}]}}
+    clips = [
+        planner.ClipSpec(asset_id=b, start=0, end=3),
+        planner.ClipSpec(asset_id=a, start=0.8, end=1.8),
+    ]
+    result = [
+        (round(c.start, 2), round(c.end, 2), c.text) for c in planner.captions(clips, transcripts)
+    ]
+    # "one" starts before the cut and "four" ends after it, so both are left out.
+    assert result == [(3.1, 3.8, "two three")]

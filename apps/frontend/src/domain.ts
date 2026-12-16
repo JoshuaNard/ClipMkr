@@ -10,6 +10,8 @@ export type Asset = {
   size: number;
   error: string | null;
   created_at: string;
+  analyzed?: boolean;
+  transcribed?: boolean;
   provenance?: {
     source: string;
     title: string;
@@ -24,9 +26,12 @@ export type Clip = {
   start: number;
   end: number;
   fit: "cover" | "contain";
+  volume?: number;
 };
+export type Caption = { start: number; end: number; text: string };
 export type Timeline = {
   style?: EditStyle;
+  captions?: Caption[];
   clips: Clip[];
   soundtrack_id: string | null;
   source_volume: number;
@@ -66,7 +71,7 @@ export type Project = Draft & {
 };
 export type Job = {
   id: string;
-  kind: "render" | "import" | "plan";
+  kind: "render" | "import" | "plan" | "transcribe";
   plan?: Plan | null;
   project_id: string | null;
   asset_id: string | null;
@@ -152,6 +157,9 @@ export function validate(timeline: Timeline, assets: Asset[]) {
       );
   }
   if (duration(clips) > 3600) return "Trim the timeline to one hour or less.";
+  const blank = (timeline.captions ?? []).findIndex((c) => !c.text.trim());
+  if (blank >= 0)
+    return "Write text for caption " + (blank + 1) + " or remove it.";
   if (
     soundtrack_id &&
     !ready.some((a) => a.id === soundtrack_id && a.kind === "audio")

@@ -134,6 +134,39 @@ export function Thumb({ asset }: { asset?: Asset }) {
     </span>
   );
 }
+function AssetActions({ asset }: { asset: Asset }) {
+  const client = useQueryClient();
+  const { jobs } = useStudio();
+  const transcribe = useMutation({
+    mutationFn: () => api<Job>("/assets/" + asset.id + "/transcribe", "POST"),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["jobs"] }),
+  });
+  const running = jobs.some(
+    (j) => j.kind === "transcribe" && j.asset_id === asset.id && active(j),
+  );
+  if (!asset.has_audio) return null;
+  return (
+    <div className="row flex-wrap mt-4">
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={running || transcribe.isPending}
+        onClick={() => transcribe.mutate()}
+      >
+        {running
+          ? "Transcribing…"
+          : asset.transcribed
+            ? "Transcribe again"
+            : "Transcribe speech"}
+      </Button>
+      {transcribe.error && (
+        <p className="error" role="alert">
+          {transcribe.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
 export function AssetCard({
   asset: a,
   onAdd,
@@ -203,6 +236,7 @@ export function AssetCard({
             <audio controls autoPlay src={"/api/assets/" + a.id + "/file"} />
           )}
           <p>Source preview requires a browser-compatible codec.</p>
+          <AssetActions asset={a} />
           {a.provenance && (
             <div className="mt-4 break-words">
               <strong>{a.provenance.title}</strong>
@@ -298,7 +332,9 @@ export function JobRow({
               ? "Prompt edit"
               : render
                 ? "Render • v" + job.version
-                : "Import"}{" "}
+                : job.kind === "transcribe"
+                  ? "Transcription"
+                  : "Import"}{" "}
             · {date(job.created_at)}
           </p>
         </div>

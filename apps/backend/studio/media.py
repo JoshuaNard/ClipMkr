@@ -35,6 +35,7 @@ class Clip:
     end: float
     has_audio: bool
     fit: Literal["cover", "contain"]
+    volume: float = 1.0
 
 
 # Apply before *every* input. Playlists, concat scripts, image sequences and network
@@ -358,11 +359,45 @@ def _framing(fit: str, width: int, height: int) -> str:
     raise MediaError("Choose cover or contain for each clip.")
 
 
-def _encode(args: list[str], duration: float, progress: Callable[[int], None]) -> None:
+def _ass(captions: list[tuple[float, float, str]], width: int, height: int) -> str:
+    """Bottom-centred bold captions. Text goes in a file, never into the filter graph."""
+
+    def stamp(seconds: float) -> str:
+        cs = round(seconds * 100)
+        return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
+
+    size = round(height * 0.045)
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {width}",
+        f"PlayResY: {height}",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, Bold, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV",
+        f"Style: Caption,DejaVu Sans,{size},&H00FFFFFF,&H00000000,1,{max(2, size // 12)},"
+        f"0,2,{width // 12},{width // 12},{round(height * 0.18)}",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Text",
+    ]
+    for start, end, text in captions:
+        # Braces and backslashes are ASS override syntax, never spoken words.
+        safe = text.replace("\\", "/").replace("{", "(").replace("}", ")")
+        safe = " ".join(safe.split())
+        lines.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Caption,{safe}")
+    return "\n".join(lines) + "\n"
+
+
+def _encode(
+    args: list[str], duration: float, progress: Callable[[int], None], cwd: Path | None = None
+) -> None:
     """Poll even when FFmpeg is silent so stalled jobs can be cancelled."""
     try:
         process = subprocess.Popen(
             args,
+            cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -412,6 +447,7 @@ def render(
     output: Path,
     progress: Callable[[int], None],
     style: Literal["clean", "cinematic", "punchy"] = "clean",
+    captions: list[tuple[float, float, str]] | None = None,
 ) -> None:
     """Encode once, verify the partial file, then atomically expose the finished MP4."""
     if not clips or not all(0 <= v <= 1 for v in (source_volume, music_volume)):
@@ -448,11 +484,16 @@ def render(
             else "anullsrc=r=48000:cl=stereo"
         )
         filters.append(
-            f"{audio},atrim=duration={length:.6f},asetpts=PTS-STARTPTS,"
+            f"{audio},atrim=duration={length:.6f},asetpts=PTS-STARTPTS,volume={clip.volume:.6f},"
             f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]"
         )
     streams = "".join(f"[v{i}][a{i}]" for i in range(len(clips)))
     filters.append(f"{streams}concat=n={len(clips)}:v=1:a=1[outv][source]")
+    video_out = "[outv]"
+    if captions:
+        # FFmpeg runs inside the stage directory, so the file name needs no escaping.
+        filters.append("[outv]ass=filename=captions.ass[captioned]")
+        video_out = "[captioned]"
     filters.append(f"[source]volume={source_volume:.6f}[original]")
     audio_out = "[original]"
     if soundtrack is not None:
@@ -475,12 +516,14 @@ def render(
 
     with tempfile.TemporaryDirectory(dir=output.parent) as stage:
         partial = Path(stage).absolute() / "render.mp4"
+        if captions:
+            (Path(stage) / "captions.ass").write_text(_ass(captions, width, height), "utf-8")
         args.extend(
             [
                 "-filter_complex",
                 ";".join(filters),
                 "-map",
-                "[outv]",
+                video_out,
                 "-map",
                 audio_out,
                 "-map_metadata",
@@ -514,7 +557,7 @@ def render(
                 str(partial),
             ]
         )
-        _encode(args, duration, progress)
+        _encode(args, duration, progress, cwd=Path(stage))
         info = probe(partial)
         if (
             (info.width, info.height) != (width, height)

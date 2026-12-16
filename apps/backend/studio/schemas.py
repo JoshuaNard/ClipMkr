@@ -43,6 +43,7 @@ class ClipSpec(Input):
     start: float = Field(ge=0)
     end: float = Field(gt=0)
     fit: Literal["cover", "contain"] = "cover"
+    volume: float = Field(default=1, ge=0, le=1)
 
     @model_validator(mode="after")
     def valid_trim(self) -> Self:
@@ -51,9 +52,22 @@ class ClipSpec(Input):
         return self
 
 
+class Caption(Input):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    text: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def valid_time(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("Each caption must end after it starts.")
+        return self
+
+
 class Timeline(Input):
     clips: list[ClipSpec] = Field(max_length=50)
     style: Style = "clean"
+    captions: list[Caption] = Field(default_factory=list, max_length=1000)
     soundtrack_id: UUID | None = None
     source_volume: float = Field(default=1, ge=0, le=1)
     music_volume: float = Field(default=0.35, ge=0, le=1)

@@ -31,6 +31,7 @@ const project: Project = {
   timeline: {
     clips: [{ asset_id: clip.id, start: 1, end: 6, fit: "cover" }],
     style: "cinematic",
+    captions: [{ start: 0.5, end: 1.5, text: "Tatum for three" }],
     soundtrack_id: song.id,
     width: 1080,
     height: 1920,
@@ -141,5 +142,12 @@ describe("prompt edit", () => {
     expect(ui).toContain('value="cinematic" selected=""');
     expect(ui).toContain("Render MP4");
     expect(ui).not.toContain("/api/jobs/plan/file");
+  });
+  it("shows editable captions and a volume for the selected clip", () => {
+    const ui = page("/edit/draft");
+    expect(ui).toContain('aria-label="Caption 1"');
+    expect(ui).toContain('value="Tatum for three"');
+    expect(ui).toContain('aria-label="Selected clip volume"');
+    expect(ui).toContain("Replace from transcripts");
   });
 });

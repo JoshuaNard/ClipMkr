@@ -9,6 +9,7 @@ import {
 import {
   ArrowDown,
   ArrowUp,
+  Captions as CaptionsIcon,
   Film,
   GripVertical,
   Mic2,
@@ -29,6 +30,7 @@ import {
   time,
   validate,
   type Asset,
+  type Caption,
   type Clip,
   type Draft,
   type Job,
@@ -393,6 +395,13 @@ function EditForm({
               </select>
             </label>
           )}
+          {chosen && (
+            <Volume
+              name="Selected clip"
+              value={chosen.volume ?? 1}
+              onChange={(volume) => patchClip({ volume })}
+            />
+          )}
           <div className="divider" />
           <h2>Audio mix</h2>
           <label>
@@ -529,9 +538,83 @@ function EditForm({
               </Button>
             </div>
           )}
+          <Captions timeline={t} edit={edit} />
         </section>
       </fieldset>
     </>
+  );
+}
+
+function Captions({
+  timeline,
+  edit,
+}: {
+  timeline: Timeline;
+  edit: (patch: Partial<Timeline>) => void;
+}) {
+  const captions = timeline.captions ?? [];
+  const generate = useMutation({
+    mutationFn: () => api<Caption[]>("/captions", "POST", timeline),
+    onSuccess: (made) => edit({ captions: made }),
+  });
+  const change = (i: number, text: string | null) =>
+    edit({
+      captions:
+        text === null
+          ? captions.filter((_, j) => j !== i)
+          : captions.map((c, j) => (j === i ? { ...c, text } : c)),
+    });
+  return (
+    <div className="captions">
+      <div className="row">
+        <CaptionsIcon size={16} />
+        <h2>Captions</h2>
+        <span className="muted">{captions.length}</span>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="ml-auto"
+          disabled={!timeline.clips.length || generate.isPending}
+          onClick={() => generate.mutate()}
+        >
+          {captions.length
+            ? "Replace from transcripts"
+            : "Add from transcripts"}
+        </Button>
+      </div>
+      {generate.data?.length === 0 && (
+        <p role="status">
+          No transcribed speech in these cuts. Transcribe the clips in Media
+          first.
+        </p>
+      )}
+      {generate.error && (
+        <p className="error" role="alert">
+          {generate.error.message}
+        </p>
+      )}
+      {captions.map((c, i) => (
+        <div className="row caption" key={i}>
+          <span className="muted tabular-nums">
+            {c.start.toFixed(1)}–{c.end.toFixed(1)} s
+          </span>
+          <input
+            aria-label={"Caption " + (i + 1)}
+            maxLength={200}
+            value={c.text}
+            onChange={(e) => change(i, e.target.value)}
+          />
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={"Remove caption " + (i + 1)}
+            onClick={() => change(i, null)}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+    </div>
   );
 }
 
