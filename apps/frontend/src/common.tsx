@@ -150,6 +150,21 @@ function AssetActions({ asset }: { asset: Asset }) {
       navigate("/projects");
     },
   });
+  const autoEdit = useMutation({
+    mutationFn: () =>
+      api<Job>("/prompts", "POST", {
+        prompt: "30-second highlight edit",
+        source: null,
+        soundtrack_id: null,
+        asset_ids: [asset.id],
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        render: true,
+      }),
+    onSuccess: (job) => {
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+      navigate("/create?job=" + job.id);
+    },
+  });
   const running = jobs.some(
     (j) => j.kind === "transcribe" && j.asset_id === asset.id && active(j),
   );
@@ -160,6 +175,17 @@ function AssetActions({ asset }: { asset: Asset }) {
       {long && (
         <Button
           size="sm"
+          disabled={!asset.analyzed || autoEdit.isPending}
+          title="Build and render one 30-second edit from the best moments"
+          onClick={() => autoEdit.mutate()}
+        >
+          Auto edit
+        </Button>
+      )}
+      {long && (
+        <Button
+          size="sm"
+          variant="secondary"
           disabled={!asset.analyzed || shorts.isPending}
           title={
             asset.analyzed
@@ -185,9 +211,9 @@ function AssetActions({ asset }: { asset: Asset }) {
               : "Transcribe speech"}
         </Button>
       )}
-      {(transcribe.error ?? shorts.error) && (
+      {(transcribe.error ?? shorts.error ?? autoEdit.error) && (
         <p className="error" role="alert">
-          {(transcribe.error ?? shorts.error)?.message}
+          {(transcribe.error ?? shorts.error ?? autoEdit.error)?.message}
         </p>
       )}
     </div>

@@ -68,6 +68,7 @@ function PromptForm({ job }: { job?: Job }) {
   const [song, setSong] = useState(initial?.soundtrack_id ?? "");
   const [videos, setVideos] = useState(initial?.asset_ids ?? []);
   const [confirmed, setConfirmed] = useState(false);
+  const [autoRender, setAutoRender] = useState(initial?.render ?? true);
   const uploading = useUploading();
   const sources = useQuery({
     queryKey: ["sources"],
@@ -133,6 +134,7 @@ function PromptForm({ job }: { job?: Job }) {
               asset_ids: videos,
               timezone:
                 Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+              render: autoRender,
             });
           }}
         >
@@ -328,6 +330,14 @@ function PromptForm({ job }: { job?: Job }) {
                 {submit.error.message}
               </p>
             )}
+            <label className="row mt-6">
+              <input
+                type="checkbox"
+                checked={autoRender}
+                onChange={(e) => setAutoRender(e.target.checked)}
+              />
+              Render the MP4 as soon as the timeline is ready
+            </label>
             <div className="row mt-6 flex-wrap">
               <span className="muted">9:16 · 1080 × 1920</span>
               <Button
@@ -376,7 +386,10 @@ function PromptForm({ job }: { job?: Job }) {
 }
 
 function PlanReview({ job }: { job: Job }) {
-  const { assets, projects, reload } = useStudio();
+  const { assets, projects, jobs, reload } = useStudio();
+  const rendered = jobs.find(
+    (j) => j.kind === "render" && j.project_id === job.project_id,
+  );
   const plan = job.plan!;
   const { spec } = plan;
   const project = projects.find((p) => p.id === job.project_id);
@@ -433,6 +446,7 @@ function PlanReview({ job }: { job: Job }) {
                 {project.timeline.clips.length} cuts ·{" "}
                 {duration(project.timeline.clips).toFixed(2)}s
               </p>
+              {rendered && <JobRow job={rendered} />}
               <Button asChild className="w-full mt-4">
                 <Link to={"/edit/" + project.id}>
                   Open timeline <ArrowRight />

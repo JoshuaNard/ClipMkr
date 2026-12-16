@@ -55,6 +55,7 @@ export type PromptRequest = {
   soundtrack_id: string | null;
   asset_ids: string[];
   timezone: string;
+  render?: boolean;
 };
 export type Plan = {
   request: PromptRequest;
