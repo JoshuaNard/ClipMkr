@@ -22,6 +22,13 @@ Open [interactive API docs](http://127.0.0.1:8000/api/docs) or fetch `/api/opena
 | POST /jobs/{id}/cancel | Cancel queued or running work |
 | POST /jobs/{id}/retry | Requeue failed or cancelled work |
 | GET /events | Server-sent events. Each data message contains the current job array. Reconnect to receive a new snapshot. |
+| GET, POST /brands · PUT, DELETE /brands/{id} | Brand name, optional watermark and caption colour (six hex digits) |
+| GET, POST /accounts · PUT /accounts/{id} | Destination platform (youtube, tiktok or instagram), handle and routed brand. PUT only changes the brand. |
+| PUT /assets/{id}/rights | Record `basis`, `holder`, optional `platforms`, `accounts`, `expires` and `note` |
+| GET, POST /claims · PUT /claims/{id} | Claims against an asset, optionally for one account. Status is open, released or upheld. |
+| GET /jobs/{id}/destinations | For a finished render, every account with whether its brand routes there and what blocks approval |
+| GET, POST /approvals | Approve `job_id` for `account_id` with `title`, `description`, optional `scheduled_at` and `"confirm": true`. Returns 409 with reasons when rights, claims, versions or a duplicate block it. Each approval is returned with `problems` and `valid`, rechecked on every read. |
+| POST /approvals/{id}/revoke | Withdraw an approval |
 | GET /jobs/{id}/file | Range-capable MP4 after success. Add `?download=true` for attachment disposition. |
 
 Example create request, replacing the sample UUID with a ready video asset from the library.
