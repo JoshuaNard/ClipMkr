@@ -31,9 +31,9 @@ def test_downgrade_keeps_provenance(tmp_path: Path) -> None:
             "'2026-01-01', '2026-01-01')",
             (uuid4().hex,),
         )
-    refused = alembic(url, "downgrade", "-1")
+    refused = alembic(url, "downgrade", "1cb83bee9610")
     assert refused.returncode != 0 and "provenance" in refused.stderr
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT provenance FROM assets").fetchone() == ("{}",)
         db.execute("DELETE FROM assets")
-    assert alembic(url, "downgrade", "-1").returncode == 0
+    assert alembic(url, "downgrade", "1cb83bee9610").returncode == 0

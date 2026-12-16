@@ -12,7 +12,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import or_, select, update
 
-from . import media, planner, storage
+from . import media, planner, storage, transcribe
 from .config import settings
 from .db import Asset, Job, Project, Version, now, sessions
 from .schemas import Plan, Timeline
@@ -66,7 +66,7 @@ def dispatch() -> None:
         for job in overdue:
             job.status = "failed"
             job.error = "The worker stopped responding. Retry the job."
-            if job.asset_id and (asset := db.get(Asset, job.asset_id)):
+            if job.kind == "import" and (asset := db.get(Asset, job.asset_id)):
                 asset.status = "failed"
                 asset.error = job.error
         pending = list(
@@ -194,6 +194,24 @@ def run_plan(job: Job, attempt: UUID) -> None:
             raise Interrupted()
 
 
+def run_transcribe(job: Job, attempt: UUID) -> None:
+    with sessions() as db:
+        asset = db.get_one(Asset, job.asset_id)
+        path, duration = storage.original(asset), asset.duration or 0.0
+    active = update(Job).where(Job.id == job.id, Job.attempt == attempt, Job.status == "running")
+
+    def progress(value: int) -> None:
+        with sessions.begin() as db:
+            if not db.execute(active.values(progress=max(1, value))).rowcount:
+                raise Interrupted()
+
+    result = transcribe.transcribe(path, duration, progress)
+    with sessions.begin() as db:
+        if not db.execute(active.values(status="succeeded", progress=100)).rowcount:
+            raise Interrupted()
+        db.get_one(Asset, job.asset_id).transcript = result
+
+
 @celery.task(name="studio.execute")
 def execute(key: str) -> None:
     job_id = UUID(key)
@@ -209,10 +227,11 @@ def execute(key: str) -> None:
         job = db.get_one(Job, job_id)
     log.info('{"event":"job_start","job":"%s","kind":"%s"}', job_id, job.kind)
     info = None
+    analysis = None
     scratch = None
     try:
-        if job.kind == "plan":
-            run_plan(job, attempt)
+        if job.kind in ("plan", "transcribe"):
+            (run_plan if job.kind == "plan" else run_transcribe)(job, attempt)
             log.info('{"event":"job_complete","job":"%s"}', job_id)
             return
         scratch = storage.output(attempt) if job.kind == "render" else storage.poster(attempt)
@@ -222,6 +241,11 @@ def execute(key: str) -> None:
             info = media.probe(path)
             if info.kind == "video":
                 media.thumbnail(path, scratch)
+            try:
+                analysis = media.analyze(path, info)
+            except media.MediaError:
+                # Scenes and loudness only improve long-form picks; keep the import usable.
+                log.warning('{"event":"analysis_failed","job":"%s"}', job_id)
             if storage.usage() > settings.storage_limit:
                 raise media.MediaError("Storage limit reached. Free space and retry.")
         else:
@@ -242,6 +266,7 @@ def execute(key: str) -> None:
                     info.has_audio,
                 )
                 asset.width, asset.height = info.width, info.height
+                asset.analysis = analysis
                 asset.status = "ready"
                 if info.kind == "video":
                     scratch.replace(storage.poster(job.asset_id))
@@ -264,7 +289,7 @@ def execute(key: str) -> None:
                 .where(Job.id == job_id, Job.attempt == attempt, Job.status == "running")
                 .values(status="failed", error=message)
             )
-            if failed.rowcount and job.asset_id:
+            if failed.rowcount and job.kind == "import":
                 asset = db.get_one(Asset, job.asset_id)
                 asset.status = "failed"
                 asset.error = message

@@ -4,6 +4,7 @@ import array
 import json
 import math
 import os
+import re
 import selectors
 import subprocess
 import tempfile
@@ -51,7 +52,7 @@ _INPUT = [
 _FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
 
 
-def _run(args: list[str], message: str) -> bytes:
+def _run(args: list[str], message: str, timeout: float = 45) -> bytes:
     try:
         return subprocess.run(
             args,
@@ -59,7 +60,7 @@ def _run(args: list[str], message: str) -> bytes:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=True,
-            timeout=45,
+            timeout=timeout,
         ).stdout
     except FileNotFoundError as exc:
         raise MediaError("Install FFmpeg and FFprobe on the worker.") from exc
@@ -143,6 +144,83 @@ def thumbnail(path: Path, output: Path) -> None:
     )
     if not output.is_file() or not output.stat().st_size:
         raise MediaError("The video contains no decodable frames.")
+
+
+def analyze(path: Path, info: MediaInfo) -> dict[str, list[float]]:
+    """Scene cut times and per-second RMS loudness in dBFS, used to pick long-form moments."""
+    timeout = 60 + info.duration
+    scenes: list[float] = []
+    if info.kind == "video":
+        out = _run(
+            [
+                *_FFMPEG,
+                *_INPUT,
+                "-i",
+                str(path.absolute()),
+                "-map",
+                "0:V:0",
+                "-vf",
+                "fps=5,scale=160:-2,select='gt(scene,0.3)',metadata=print:file=pipe\\\\:1",
+                "-f",
+                "null",
+                "-",
+            ],
+            "Could not detect scenes.",
+            timeout,
+        )
+        scenes = [round(float(t), 2) for t in re.findall(rb"pts_time:([\d.]+)", out)]
+    loudness: list[float] = []
+    if info.has_audio:
+        out = _run(
+            [
+                *_FFMPEG,
+                *_INPUT,
+                "-i",
+                str(path.absolute()),
+                "-map",
+                "0:a:0",
+                "-af",
+                "aresample=8000,asetnsamples=n=8000,astats=metadata=1:reset=1,"
+                "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=pipe\\\\:1",
+                "-f",
+                "null",
+                "-",
+            ],
+            "Could not measure loudness.",
+            timeout,
+        )
+        # Silence reports -inf; clamp so the list stays valid JSON.
+        loudness = [
+            max(-90.0, min(0.0, round(float(v), 1))) for v in re.findall(rb"RMS_level=(\S+)", out)
+        ]
+    return {"scenes": scenes, "loudness": loudness}
+
+
+def pcm(path: Path, start: float, duration: float) -> bytes:
+    """Mono 16 kHz signed 16-bit audio for speech recognition."""
+    return _run(
+        [
+            *_FFMPEG,
+            *_INPUT,
+            "-ss",
+            f"{start:.3f}",
+            "-t",
+            f"{duration:.3f}",
+            "-i",
+            str(path.absolute()),
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        "Could not decode the audio for transcription.",
+        60 + duration,
+    )
 
 
 def beats(path: Path, duration: float) -> list[float]:

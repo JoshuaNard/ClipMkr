@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -286,3 +287,32 @@ def test_catalog_import_records_provenance_and_rechecks_rights(
     worker.execute(render["id"])
     failed = next(j for j in client.get("/api/jobs").json() if j["id"] == render["id"])
     assert failed["status"] == "failed" and "permission" in failed["error"]
+
+
+def test_transcribe_job(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = upload_ready(client, "Interview.mp4", VIDEO)
+    assert client.get("/api/assets").json()[0]["analyzed"] is True
+    word = SimpleNamespace(start=0.2, end=0.6, word=" Hello")
+    part = SimpleNamespace(start=0.2, end=0.6, text=" Hello", words=[word])
+    model = Mock()
+    model.transcribe.return_value = ([part], SimpleNamespace(language="en"))
+    monkeypatch.setattr(worker.transcribe, "_model", lambda: model)
+
+    job = client.post(f"/api/assets/{key}/transcribe").json()
+    assert client.post(f"/api/assets/{key}/transcribe").status_code == 409
+    worker.execute(job["id"])
+    asset = client.get("/api/assets").json()[0]
+    assert asset["transcribed"] and asset["status"] == "ready"
+    with db.sessions() as session:
+        transcript = session.get_one(db.Asset, UUID(key)).transcript
+    assert transcript == {
+        "language": "en",
+        "segments": [{"start": 0.2, "end": 0.6, "text": "Hello", "words": [[0.2, 0.6, "Hello"]]}],
+    }
+
+    # A failed transcription must not take the source video out of the library.
+    model.transcribe.side_effect = media.MediaError("decoder")
+    job = client.post(f"/api/assets/{key}/transcribe").json()
+    worker.execute(job["id"])
+    assert client.get("/api/jobs").json()[0]["status"] == "failed"
+    assert client.get("/api/assets").json()[0]["status"] == "ready"

@@ -114,6 +114,22 @@ def prompt(data: PromptInput, db: Db) -> JobView:
     return JobView.model_validate(job)
 
 
+@api.post("/assets/{key}/transcribe", status_code=202)
+def start_transcribe(key: UUID, db: Db) -> JobView:
+    asset = ready(db, key)
+    if not asset.has_audio:
+        raise HTTPException(422, "This file has no audio to transcribe.")
+    busy = select(Job.id).where(
+        Job.kind == "transcribe", Job.asset_id == key, Job.status.in_(["queued", "running"])
+    )
+    if db.scalars(busy).first():
+        raise HTTPException(409, "This file is already being transcribed.")
+    job = Job(kind="transcribe", asset_id=key)
+    db.add(job)
+    db.commit()
+    return JobView.model_validate(job)
+
+
 @api.get("/assets/{key}/thumbnail")
 def thumbnail(key: UUID, db: Db) -> FileResponse:
     ready(db, key)
@@ -236,7 +252,7 @@ def cancel(key: UUID, db: Db) -> JobView:
     if not result.rowcount:
         raise HTTPException(409, "Only queued or running jobs can be cancelled.")
     job = db.get_one(Job, key)
-    if job.asset_id:
+    if job.kind == "import":
         asset = db.get_one(Asset, job.asset_id)
         asset.status = "failed"
         asset.error = "Import cancelled."
@@ -254,7 +270,7 @@ def retry(key: UUID, db: Db) -> JobView:
     if not result.rowcount:
         raise HTTPException(409, "Only failed or cancelled jobs can be retried.")
     job = db.get_one(Job, key)
-    if job.asset_id:
+    if job.kind == "import":
         asset = db.get_one(Asset, job.asset_id)
         asset.status = "processing"
         asset.error = None

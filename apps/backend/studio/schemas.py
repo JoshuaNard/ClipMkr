@@ -127,10 +127,12 @@ class AssetView(Record):
     height: int | None
     has_audio: bool
     error: str | None
+    analyzed: bool = False
+    transcribed: bool = False
 
 
 class JobView(Record):
-    kind: Literal["render", "import", "plan"]
+    kind: Literal["render", "import", "plan", "transcribe"]
     plan: Plan | None = None
     status: Literal["queued", "running", "succeeded", "cancelled", "failed"]
     project_id: UUID | None

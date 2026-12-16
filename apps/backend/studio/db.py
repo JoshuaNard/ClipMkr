@@ -62,6 +62,16 @@ class Asset(Base):
     has_audio: Mapped[bool] = mapped_column(default=False)
     error: Mapped[str | None]
     provenance: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    analysis: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    transcript: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+
+    @property
+    def analyzed(self) -> bool:
+        return self.analysis is not None
+
+    @property
+    def transcribed(self) -> bool:
+        return self.transcript is not None
 
 
 class Project(Base):
@@ -86,11 +96,13 @@ class Job(Base):
             ["project_id", "version"], ["versions.project_id", "versions.version"]
         ),
         CheckConstraint(
-            "(kind = 'import' AND asset_id IS NOT NULL AND project_id IS NULL AND version IS NULL) "
+            name="ck_jobs_kind",
+            sqltext="(kind IN ('import', 'transcribe') AND asset_id IS NOT NULL "
+            "AND project_id IS NULL AND version IS NULL) "
             "OR (kind = 'render' AND project_id IS NOT NULL AND version IS NOT NULL AND asset_id IS NULL) "
             "OR (kind = 'plan' AND plan IS NOT NULL AND asset_id IS NULL AND "
             "((status = 'succeeded' AND project_id IS NOT NULL AND version IS NOT NULL) OR "
-            "(status <> 'succeeded' AND project_id IS NULL AND version IS NULL)))"
+            "(status <> 'succeeded' AND project_id IS NULL AND version IS NULL)))",
         ),
         CheckConstraint("status in ('queued','running','succeeded','failed','cancelled')"),
         CheckConstraint("progress BETWEEN 0 AND 100"),

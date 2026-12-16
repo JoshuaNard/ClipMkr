@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from studio.media import Clip, MediaError, beats, probe, render, thumbnail
+from studio.media import Clip, MediaError, analyze, beats, probe, render, thumbnail
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -280,3 +280,31 @@ def test_invalid_cut_is_rejected_before_encoding(tmp_path: Path) -> None:
             tmp_path / "render.mp4",
             lambda _: None,
         )
+
+
+def test_analyze_finds_scene_cut_and_loudness(footage: Path, tmp_path: Path) -> None:
+    cut = tmp_path / "cut.mp4"
+    # Generated colour fields, a detector signal rather than content.
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x120:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x120:d=1",
+            "-filter_complex",
+            "[0][1]concat=n=2",
+            str(cut),
+        ],
+        check=True,
+    )
+    assert analyze(cut, probe(cut)) == {"scenes": [pytest.approx(1, abs=0.25)], "loudness": []}
+    result = analyze(footage, probe(footage))
+    assert result["scenes"] == [] and len(result["loudness"]) == 3
+    assert all(-90 <= level <= 0 for level in result["loudness"])
