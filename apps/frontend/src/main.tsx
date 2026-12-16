@@ -13,10 +13,8 @@ import {
 import {
   Aperture,
   ArrowDownUp,
-  CalendarDays,
   ChevronDown,
   ClipboardCheck,
-  Film,
   FolderClosed,
   HardDrive,
   LayoutGrid,
@@ -30,8 +28,8 @@ import {
   Settings,
   SlidersHorizontal,
   SquareChartGantt,
+  Send,
   Tags,
-  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -42,6 +40,7 @@ import { Button } from "./components/ui/button";
 import { Dashboard, Library, Projects, Jobs, SettingsPage } from "./pages";
 import { Editor } from "./editor";
 import { CreateEdit } from "./create";
+import { ApprovalsPage, BrandsPage } from "./release";
 import "@fontsource-variable/inter";
 import "./style.css";
 
@@ -55,14 +54,12 @@ const primary: [string, string, LucideIcon][] = [
   ["/projects", "Projects", FolderClosed],
   ["/edit", "Timeline Editor", SlidersHorizontal],
   ["/jobs", "Job Queue", ArrowDownUp],
+  ["/approvals", "Approvals", ClipboardCheck],
+  ["/brands", "Brands & Accounts", Tags],
 ];
 const planned: [string, LucideIcon][] = [
-  ["Long-Form Converter", Film],
   ["Live Monitoring", Radio],
-  ["Approval Queue", ClipboardCheck],
-  ["Publishing Calendar", CalendarDays],
-  ["Content Brands", Tags],
-  ["Social Accounts", Users],
+  ["Publishing", Send],
   ["Analytics", SquareChartGantt],
 ];
 
@@ -228,6 +225,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="edit/:id" element={<Editor />} />
             <Route path="jobs" element={<Jobs />} />
             <Route path="settings" element={<SettingsPage />} />
+            <Route path="approvals" element={<ApprovalsPage />} />
+            <Route path="brands" element={<BrandsPage />} />
             <Route
               path="*"
               element={

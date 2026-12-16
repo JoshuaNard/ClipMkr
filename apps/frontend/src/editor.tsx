@@ -40,6 +40,7 @@ import {
 import { Button } from "./components/ui/button";
 import { Download, Empty, JobRow, Thumb } from "./common";
 import { ImportButton } from "./upload";
+import { BrandSelect } from "./release";
 
 export function Editor() {
   const { id } = useParams();
@@ -365,6 +366,7 @@ function EditForm({
               <option value="punchy">Punchy</option>
             </select>
           </label>
+          <BrandSelect timeline={t} edit={edit} />
           <label>
             Format
             <select

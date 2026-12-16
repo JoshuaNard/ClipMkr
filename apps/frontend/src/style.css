@@ -1195,3 +1195,44 @@ dialog audio {
 .spoken a:hover {
   color: #f1f3fa;
 }
+.release-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+.stack {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+.list-row {
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.rights {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.rights h3 {
+  margin: 12px 0 4px;
+}
+.approve textarea {
+  min-height: 90px;
+}
+.approvals {
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+.approval {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}

@@ -18,6 +18,7 @@ import {
 import { api, useStudio } from "./api";
 import { active, date, time, type Asset, type Job } from "./domain";
 import { Button } from "./components/ui/button";
+import { ApproveButton, RightsPanel } from "./release";
 
 export function Heading({
   title,
@@ -262,6 +263,7 @@ export function AssetCard({
           )}
           <p>Source preview requires a browser-compatible codec.</p>
           <AssetActions asset={a} />
+          <RightsPanel asset={a} />
           {a.provenance && (
             <div className="mt-4 break-words">
               <strong>{a.provenance.title}</strong>
@@ -393,6 +395,7 @@ export function JobRow({
           </Button>
         ) : render ? (
           <>
+            {job.status === "succeeded" && <ApproveButton job={job} />}
             <Button
               variant="secondary"
               size="icon"

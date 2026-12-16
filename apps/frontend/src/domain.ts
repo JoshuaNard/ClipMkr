@@ -12,6 +12,7 @@ export type Asset = {
   created_at: string;
   analyzed?: boolean;
   transcribed?: boolean;
+  rights?: Rights | null;
   provenance?: {
     source: string;
     title: string;
@@ -39,6 +40,7 @@ export type Caption = { start: number; end: number; text: string };
 export type Timeline = {
   style?: EditStyle;
   captions?: Caption[];
+  brand?: Omit<Brand, "created_at" | "updated_at"> | null;
   clips: Clip[];
   soundtrack_id: string | null;
   source_volume: number;
@@ -200,3 +202,52 @@ export const date = (iso: string) =>
     hour: "numeric",
     minute: "2-digit",
   });
+export const platforms = ["youtube", "tiktok", "instagram"] as const;
+export type Platform = (typeof platforms)[number];
+export type Brand = {
+  id: string;
+  name: string;
+  watermark: string | null;
+  caption_color: string;
+  created_at?: string;
+  updated_at?: string;
+};
+export type Account = {
+  id: string;
+  platform: Platform;
+  handle: string;
+  brand_id: string | null;
+};
+export type Rights = {
+  basis: "owned" | "licensed" | "explicitly_authorized" | "public_domain";
+  holder: string;
+  platforms: Platform[];
+  accounts: string[];
+  expires: string | null;
+  note: string;
+};
+export type Claim = {
+  id: string;
+  asset_id: string;
+  account_id: string | null;
+  claimant: string;
+  detail: string;
+  status: "open" | "released" | "upheld";
+};
+export type Approval = {
+  id: string;
+  job_id: string;
+  account_id: string;
+  export_sha256: string;
+  title: string;
+  description: string;
+  scheduled_at: string | null;
+  status: "approved" | "revoked";
+  problems: string[];
+  valid: boolean;
+};
+export type Destination = {
+  account: Account;
+  routed: boolean;
+  problems: string[];
+};
