@@ -17,7 +17,11 @@ MODEL_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1
 MODEL_SHA256 = "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
 PERSON = 0
 SIZE = 640
-FPS = 3.0
+FPS = 4.0
+# Fastest pan, in frame widths a second: a fast break crosses the court in under a second.
+PAN = 1.5
+# The frame starts moving this long before the play does.
+LEAD = 0.15
 
 
 def _grid() -> tuple[np.ndarray, np.ndarray]:
@@ -109,11 +113,12 @@ def track(detections: list[list[tuple[float, float]]], width: int) -> list[float
             if people
             else (raw[-1] if raw else 0.5)
         )
-    # A short centred average starts moving slightly before the play does; a pan limit
-    # stops jolts when a camera cut changes who is in frame.
-    smooth = [float(np.mean(raw[max(0, i - 1) : i + 2])) for i in range(len(raw))]
+    # A centred median drops one-off misdetections without smearing real moves, so a
+    # switch of play lands on time; the pan limit only stops jolts at camera cuts.
+    smooth = [float(np.median(raw[max(0, i - 1) : i + 2])) for i in range(len(raw))]
+    step = PAN / FPS
     for i in range(1, len(smooth)):
-        smooth[i] = smooth[i - 1] + max(-0.2, min(0.2, smooth[i] - smooth[i - 1]))
+        smooth[i] = smooth[i - 1] + max(-step, min(step, smooth[i] - smooth[i - 1]))
     return smooth
 
 
@@ -127,4 +132,6 @@ def focus(
     count = len(raw) // (w * h * 3)
     frames = np.frombuffer(raw[: count * w * h * 3], np.uint8).reshape(count, h, w, 3)
     centres = track([detect(frame) for frame in frames], w)
-    return [(round(start + i / FPS, 3), round(x, 4)) for i, x in enumerate(centres)]
+    return [
+        (round(max(start, start + i / FPS - LEAD), 3), round(x, 4)) for i, x in enumerate(centres)
+    ]

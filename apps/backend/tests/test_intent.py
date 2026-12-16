@@ -178,5 +178,10 @@ def test_tracking_follows_the_players_steadily() -> None:
     left, right = [(300.0, 200.0), (500.0, 200.0)], [(1500.0, 200.0), (1700.0, 200.0)]
     raw = vision.track([left, left, [], right, right, right], 2000)
     assert raw[0] == pytest.approx(0.2) and raw[1] == pytest.approx(0.2)  # no one: hold
-    assert raw[-1] > 0.6
-    assert all(abs(b - a) <= 0.2 + 1e-9 for a, b in zip(raw, raw[1:], strict=False))
+    assert raw[3] == pytest.approx(0.2 + vision.PAN / vision.FPS)  # moves the moment play does
+    assert raw[-1] == pytest.approx(0.8)
+    assert all(
+        abs(b - a) <= vision.PAN / vision.FPS + 1e-9 for a, b in zip(raw, raw[1:], strict=False)
+    )
+    # One stray frame is ignored rather than yanking the window.
+    assert vision.track([left, left, right, left, left], 2000) == pytest.approx([0.2] * 5)
