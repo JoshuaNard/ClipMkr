@@ -1,5 +1,6 @@
 """Resolve a parsed request to real media, then build an editable, beat-aligned cut."""
 
+import math
 import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -184,25 +185,44 @@ def _videos(plan: Plan, library: list[Asset], checkpoint: Callable[[], None]) ->
     return matches
 
 
+def _spans(asset: Asset, spec: EditSpec, pace: float) -> list[tuple[float, float]]:
+    """A long analyzed recording yields its loudest moments; anything else plays in order."""
+    duration = asset.duration or 0.0
+    analysis = getattr(asset, "analysis", None)
+    if analysis and duration > 3 * spec.duration:
+        count = math.ceil(spec.duration / pace) + 2
+        return moments(duration, analysis, pace * 1.3, count)
+    return [(0.0, duration)]
+
+
 def assemble(videos: list[Asset], spec: EditSpec, beats: list[float]) -> list[ClipSpec]:
     """Cycle through different recordings, using each frame at most once."""
     clips = []
-    offsets = {v.id: 0.0 for v in videos}
     elapsed = 0.0
     pace = {"clean": 3.5, "cinematic": 4.5, "punchy": 2.0}[spec.style]
     # Give short briefs a chance to include several different angles.
     pace = min(pace, max(0.25, spec.duration / min(3, len(videos))))
+    long_form = {
+        v.id
+        for v in videos
+        if getattr(v, "analysis", None) and (v.duration or 0) > 3 * spec.duration
+    }
+    if long_form:
+        # A cut from a full game needs a few seconds to show the play.
+        pace = max(pace, 5.0)
+    spans = {v.id: _spans(v, spec, pace) for v in videos}
     while len(clips) < 50 and spec.duration - elapsed >= 0.0999999:
         before = len(clips)
         for asset in videos:
-            if len(clips) >= 50:
-                break
-            start = offsets[asset.id]
-            remaining = min((asset.duration or 0) - start, spec.duration - elapsed)
+            if len(clips) >= 50 or not spans[asset.id]:
+                continue
+            start, stop = spans[asset.id][0]
+            remaining = min(stop - start, spec.duration - elapsed)
             if remaining < 0.0999999:
+                spans[asset.id].pop(0)
                 continue
             length = min(pace, remaining)
-            if remaining > pace + 0.2:
+            if remaining > pace + 0.2 or asset.id in long_form:
                 options = [
                     beat - elapsed
                     for beat in beats
@@ -212,10 +232,13 @@ def assemble(videos: list[Asset], spec: EditSpec, beats: list[float]) -> list[Cl
                     length = min(options, key=lambda n: abs(n - pace))
             if remaining - length < 0.1:
                 length = remaining
-            end = min(start + length, asset.duration or 0)
+            end = min(start + length, stop)
             clips.append(ClipSpec(asset_id=asset.id, start=start, end=end))
             elapsed += end - start
-            offsets[asset.id] = end
+            if asset.id in long_form:
+                spans[asset.id].pop(0)  # one cut per moment
+            else:
+                spans[asset.id][0] = (end, stop)
         if before == len(clips):
             break
     return clips

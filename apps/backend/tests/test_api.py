@@ -343,3 +343,18 @@ def test_long_analysis_keeps_import_alive(
     upload_ready(client, "Two hours.mp4", VIDEO)
     assert client.get("/api/jobs").json()[0]["status"] == "succeeded"
     assert client.get("/api/assets").json()[0]["analyzed"] is True
+
+
+def test_auto_edit_plans_and_renders_without_review(client: TestClient, tmp_path: Path) -> None:
+    clip = upload_ready(client, "Full game.mp4", VIDEO)
+    request = {"prompt": "2-second highlight edit", "asset_ids": [clip], "render": True}
+    plan = client.post("/api/prompts", json=request).json()
+    worker.execute(plan["id"])
+    jobs = {j["kind"]: j for j in client.get("/api/jobs").json()}
+    assert jobs["plan"]["status"] == "succeeded"
+    assert jobs["render"]["status"] == "queued"
+    assert jobs["render"]["project_id"] == jobs["plan"]["project_id"]
+    worker.execute(jobs["render"]["id"])
+    export = tmp_path / "auto.mp4"
+    export.write_bytes(client.get(f"/api/jobs/{jobs['render']['id']}/file").content)
+    assert abs(media.probe(export).duration - 2) < 0.1

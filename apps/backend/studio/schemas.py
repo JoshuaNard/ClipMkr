@@ -36,6 +36,7 @@ class PromptInput(Input):
     soundtrack_id: UUID | None = None
     asset_ids: list[UUID] = Field(default_factory=list, max_length=50)
     timezone: str = Field(default="UTC", min_length=1, max_length=100)
+    render: bool = False
 
 
 class EditSpec(Input):

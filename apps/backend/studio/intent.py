@@ -166,8 +166,15 @@ class LocalInterpreter:
             text = text[: match.start()] + text[match.end() :]
         # Common dictation drops the apostrophe in "Tatum's game".
         text = re.sub(r"(?<=[^aeiosu'’])s\s+game\b", " game", text, flags=re.I)
+        try:
+            subject = _subject(text)
+        except ValueError:
+            # Chosen clips already say what the edit is about.
+            if not request.asset_ids:
+                raise
+            subject = "Highlights"
         return EditSpec(
-            subject=_subject(text),
+            subject=subject,
             opponent=opponent,
             event_date=event_date,
             song=song,

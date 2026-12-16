@@ -151,3 +151,21 @@ def test_moments_pick_loud_windows_without_overlap() -> None:
     picks = planner.moments(100, {"loudness": loudness, "scenes": [41.0]}, 10, 2)
     assert picks == [(40.0, 50.0), (80.0, 90.0)]
     assert planner.moments(8, {"loudness": [], "scenes": []}, 10, 3) == [(0.0, 8)]
+
+
+def test_selected_clips_need_no_subject() -> None:
+    assert parse("30-second highlight edit", asset_ids=[uuid4()]).subject == "Highlights"
+    with pytest.raises(ValueError, match="Name a subject"):
+        parse("30-second highlight edit")
+
+
+def test_long_games_contribute_their_loudest_moments_in_order() -> None:
+    loudness = [-50.0] * 1000
+    for loud in (100, 400, 700):
+        loudness[loud : loud + 7] = [-5.0] * 7
+    game = SimpleNamespace(
+        id=uuid4(), duration=1000.0, analysis={"loudness": loudness, "scenes": []}
+    )
+    clips = planner.assemble([game], EditSpec(subject="x", duration=15, style="punchy"), [])
+    assert [round(c.start) for c in clips] == [100, 400, 700]
+    assert all(c.end - c.start == pytest.approx(5) for c in clips)

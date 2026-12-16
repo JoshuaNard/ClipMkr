@@ -196,6 +196,9 @@ def run_plan(job: Job, attempt: UUID) -> None:
             )
         )
         db.flush()
+        if plan.request.render:
+            # Rendering is local and reversible; publishing still needs an operator approval.
+            db.add(Job(kind="render", project_id=project.id, version=1))
         if not db.execute(
             active.values(
                 status="succeeded",
