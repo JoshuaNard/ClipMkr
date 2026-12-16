@@ -191,9 +191,12 @@ def _spans(asset: Asset, spec: EditSpec, pace: float) -> list[tuple[float, float
     analysis = getattr(asset, "analysis", None)
     if analysis and duration > 3 * spec.duration:
         count = math.ceil(spec.duration / pace) + 2
-        return reactions(duration, analysis, count) or moments(
-            duration, analysis, pace * 1.3, count
-        )
+        found = reactions(duration, analysis, count)
+        # Quiet games have few surges; fill the rest with the loudest stretches.
+        for start, end in moments(duration, analysis, 6.5, count):
+            if len(found) < count and all(end <= s or start >= e for s, e in found):
+                found.append((start, end))
+        return sorted(found)
     return [(0.0, duration)]
 
 
@@ -201,13 +204,16 @@ def reactions(duration: float, analysis: dict, count: int) -> list[tuple[float, 
     """Windows around sudden crowd or commentary surges: the play before, the reaction after.
 
     A made shot is followed within a second by a jump in loudness, so each window runs
-    from five seconds before the surge to 1.5 seconds after it.
+    from five seconds before the surge to 1.5 seconds after it. Broadcast audio is heavily
+    compressed, so surges are ranked against each other rather than a fixed level.
     """
     loud = analysis.get("loudness", [])
     surges = []
     for i in range(6, len(loud)):
-        rise = loud[i] - sum(loud[i - 6 : i - 1]) / 5
-        if rise >= 6:
+        before = sum(loud[i - 6 : i - 1]) / 5
+        rise = loud[i] - before
+        # Ignore audio fading in from silence at the start or after a cut to black.
+        if rise >= 1.5 and min(loud[i - 6 : i - 1]) > -60:
             surges.append((rise + 0.2 * (loud[i] + 60), i))
     picked: list[int] = []
     # Strongest first; on a tie the earliest second is the onset.

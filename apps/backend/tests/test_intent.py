@@ -187,3 +187,15 @@ def test_tracking_follows_plausible_ball_then_players() -> None:
     # The false detection at x=0.95 never pulls the camera towards it.
     assert max(raw) < 0.55 and raw[-1] < raw[0]
     assert all(abs(b - a) <= 0.12 + 1e-9 for a, b in zip(raw, raw[1:], strict=False))
+
+
+def test_compressed_broadcast_still_yields_a_full_edit() -> None:
+    # Commentary keeps every second near -21 dB; reactions add only 3 dB.
+    loudness = [-90.0] * 5 + [-21.0] * 995
+    for surge in (200, 500):
+        loudness[surge : surge + 3] = [-18.0] * 3
+    windows = planner.reactions(1000, {"loudness": loudness}, 8)
+    assert [s for s, _ in windows] == [195, 495]  # the fade-in at 5 s is ignored
+    game = SimpleNamespace(id=uuid4(), duration=1000.0, analysis={"loudness": loudness})
+    clips = planner.assemble([game], EditSpec(subject="x", duration=30, style="punchy"), [])
+    assert sum(c.end - c.start for c in clips) == pytest.approx(30)
