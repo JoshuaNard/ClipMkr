@@ -1,5 +1,6 @@
 """Shared HTTP client on isolated storage, with Celery task bodies run inline by tests."""
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -16,7 +17,9 @@ VIDEO = Path(__file__).parent / "fixtures" / "crows.mp4"
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    engine = create_engine(f"sqlite:///{tmp_path}/test.sqlite")
+    # Set TEST_DATABASE_URL to a disposable PostgreSQL database to check engine parity.
+    engine = create_engine(os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tmp_path}/test.sqlite")
+    db.Base.metadata.drop_all(engine)
     db.Base.metadata.create_all(engine)
     monkeypatch.setitem(db.sessions.kw, "bind", engine)
     monkeypatch.setattr(settings, "media_root", tmp_path / "media")
