@@ -366,6 +366,19 @@ function EditForm({
               <option value="punchy">Punchy</option>
             </select>
           </label>
+          <label>
+            Transitions
+            <select
+              value={t.transition ?? "cut"}
+              onChange={(e) =>
+                edit({ transition: e.target.value as Timeline["transition"] })
+              }
+            >
+              <option value="cut">Straight cuts</option>
+              <option value="flash">White flash</option>
+              <option value="dip">Dip to black</option>
+            </select>
+          </label>
           <BrandSelect timeline={t} edit={edit} />
           <label>
             Format
@@ -395,6 +408,18 @@ function EditForm({
                 <option value="cover">Fill • Center crop</option>
                 <option value="contain">Fit • Black bars</option>
               </select>
+              {chosen.fit === "cover" && !!chosen.focus?.length && (
+                <span className="muted">
+                  Follows the action.{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => patchClip({ focus: [] })}
+                  >
+                    Centre instead
+                  </button>
+                </span>
+              )}
             </label>
           )}
           {chosen && (

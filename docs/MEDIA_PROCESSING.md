@@ -33,6 +33,20 @@ Captions are a list of timed lines in the timeline. **Add from transcripts** map
 
 **Make shorts** on a video longer than 30 seconds creates three 30-second vertical projects. Windows start on scene cuts or every 5 seconds, score by average loudness plus a small bonus for scene changes, and never overlap. Each project includes captions when the video has been transcribed. Review and render them like any other project.
 
+## Auto edits from long videos
+
+**Auto edit** on an analyzed video longer than 30 seconds queues a 30-second prompt edit of that video and renders it without review. When a chosen video is more than three times the edit's length, the planner finds sudden loudness surges (at least 6 dB above the previous five seconds, at least 8 seconds apart) and cuts from five seconds before each surge to 1.5 seconds after. That usually catches the shot, the ball going in and the reaction. These cuts are never shortened to match beats; if the last one must be shorter it loses time from the start, so the end is kept.
+
+### Reframing
+
+When a landscape cut goes into a vertical edit, the worker samples it at 3 fps, scaled to 1080 lines, and runs [YOLOX-S](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0) on 640-pixel tiles at full resolution with ONNX Runtime on the CPU. The crop follows the ball when its detection is confident (score above 0.45) and moves plausibly from the previous frame. Otherwise it follows the median of the players on court; people in the upper stands and very small or very large boxes are ignored. A moving average and a pan-speed limit keep the virtual camera steady. The result is stored per clip as source-time keyframes, so trimming a clip keeps the tracking; **Centre instead** in the editor discards it.
+
+Detection is a general model, not a basketball model. It misses the ball in many wide shots and can't see the hoop, so the crop often follows the players instead. Expect about 4–5 seconds of CPU time per second of reframed footage. The first use downloads the model (36 MB) from GitHub into `MEDIA_ROOT/models` and checks its SHA-256. If detection fails, the edit falls back to centre crops and says so.
+
+### Transitions
+
+Transitions are drawn inside each cut, so they never shift captions or beat timing: **White flash** fades the first 0.12 s of each cut in from white, and **Dip to black** fades 0.2 s out and in at every cut. Prompt edits use a flash for punchy, a dip for cinematic and straight cuts for clean. Auto edits also add captions when the video has been transcribed.
+
 ## Beat markers
 
 `media.beats` decodes the requested length of the soundtrack, at most 15 minutes, to mono 11 kHz PCM and builds a 20 ms onset envelope. It finds the strongest autocorrelation period between 0.3 and 1.5 seconds, preferring the half period when it is well supported, and picks the best phase. Silence, weak onsets or a low correlation return no markers rather than a guess. Tests use generated pulse tones, not music.

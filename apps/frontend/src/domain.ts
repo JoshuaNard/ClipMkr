@@ -28,6 +28,7 @@ export type Clip = {
   end: number;
   fit: "cover" | "contain";
   volume?: number;
+  focus?: [number, number][];
 };
 export type SearchHit = {
   asset_id: string;
@@ -40,6 +41,7 @@ export type Caption = { start: number; end: number; text: string };
 export type Timeline = {
   style?: EditStyle;
   captions?: Caption[];
+  transition?: "cut" | "flash" | "dip";
   brand?: Omit<Brand, "created_at" | "updated_at"> | null;
   clips: Clip[];
   soundtrack_id: string | null;
