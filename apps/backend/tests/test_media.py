@@ -417,8 +417,8 @@ def test_cover_crop_follows_focus(tmp_path: Path) -> None:
         None,
         1,
         0,
-        180,
         320,
+        180,
         output,
         lambda _: None,
     )
@@ -450,3 +450,47 @@ def test_transitions_mark_each_cut(footage: Path, tmp_path: Path) -> None:
             lambda _: None,
             transition="spin",
         )
+
+
+def test_vertical_tracking_shows_a_square_window_over_blur(tmp_path: Path) -> None:
+    video = halves(tmp_path)  # 640x180: red left half, blue right half
+    output = tmp_path / "vertical.mp4"
+    render(
+        [Clip(video, 0.5, 1.5, False, "cover", 1, ((0.5, 0.1), (1.5, 0.9)))],
+        None,
+        1,
+        0,
+        180,
+        320,
+        output,
+        lambda _: None,
+    )
+
+    def middle(at: float) -> bytes:
+        return subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(at),
+                "-i",
+                str(output),
+                "-frames:v",
+                "1",
+                "-vf",
+                "crop=20:20:80:150,scale=1:1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    assert probe(output).width == 180 and probe(output).height == 320
+    start, end = middle(0.05), middle(0.95)
+    assert start[0] > 200 and start[2] < 60
+    assert end[2] > 200 and end[0] < 60

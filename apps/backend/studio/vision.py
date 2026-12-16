@@ -15,11 +15,9 @@ from . import media, storage
 
 MODEL_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx"
 MODEL_SHA256 = "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
-PERSON, BALL = 0, 32
+PERSON = 0
 SIZE = 640
 FPS = 3.0
-# Below this the detector mistakes heads and logos for the ball.
-BALL_SCORE = 0.45
 
 
 def _grid() -> tuple[np.ndarray, np.ndarray]:
@@ -54,18 +52,27 @@ def _session() -> Any:
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
-def detect(frame: np.ndarray) -> tuple[list[tuple[float, float, float]], float | None]:
-    """On-court player centres (x, y, height) and the ball's x if confidently found.
+def _floor(frame: np.ndarray) -> np.ndarray:
+    """Colour bins (3 bits a channel) that cover the court in the middle of a wide shot."""
+    h, w = frame.shape[:2]
+    band = frame[int(0.55 * h) : int(0.8 * h), int(0.25 * w) : int(0.75 * w)].astype(int) >> 5
+    bins = np.bincount((band[..., 0] * 64 + band[..., 1] * 8 + band[..., 2]).ravel(), minlength=512)
+    return bins >= 0.05 * bins.sum()
 
-    Full-resolution 640-pixel tiles keep a broadcast basketball large enough to detect.
+
+def detect(frame: np.ndarray) -> list[tuple[float, float]]:
+    """Players standing on the court, as (x centre, height), one per person.
+
+    Full-resolution 640-pixel tiles keep distant players large enough to detect. Fans are
+    excluded because the floor just below their feet is not the court's colour.
     """
     session = _session()
     grid, stride = _grid()
     height, width = frame.shape[:2]
+    floor = _floor(frame)
     xs = sorted({*range(0, max(1, width - SIZE), SIZE), max(0, width - SIZE)})
     ys = sorted({0, max(0, height - SIZE)})
-    people: list[tuple[float, float, float]] = []
-    ball, ball_score = None, BALL_SCORE
+    found: list[tuple[float, float, float, float]] = []
     for y0 in ys:
         for x0 in xs:
             tile = np.full((SIZE, SIZE, 3), 114, np.uint8)
@@ -75,42 +82,38 @@ def detect(frame: np.ndarray) -> tuple[list[tuple[float, float, float]], float |
             out = session.run(None, {session.get_inputs()[0].name: blob})[0][0]
             centre = (out[:, :2] + grid) * stride + (x0, y0)
             size = np.exp(out[:, 2:4]) * stride
-            person = out[:, 4] * out[:, 5 + PERSON]
-            for i in np.flatnonzero(person > 0.5):
+            score = out[:, 4] * out[:, 5 + PERSON]
+            for i in np.flatnonzero(score > 0.5):
                 cx, cy, h = float(centre[i, 0]), float(centre[i, 1]), float(size[i, 1])
-                # Players are mid-sized and below the upper stands.
-                if 0.08 * height < h < 0.45 * height and cy > 0.3 * height:
-                    people.append((cx, cy, h))
-            i = int(np.argmax(out[:, 4] * out[:, 5 + BALL]))
-            score = float(out[i, 4] * out[i, 5 + BALL])
-            if score > ball_score:
-                ball, ball_score = float(centre[i, 0]), score
-    return people, ball
+                fx, fy = int(min(width - 1, max(0, cx))), int(min(height - 1, cy + h / 2 + 3))
+                b, g, r = (int(c) >> 5 for c in frame[fy, fx])
+                if 0.08 * height < h < 0.45 * height and floor[b * 64 + g * 8 + r]:
+                    found.append((float(score[i]), cx, cy, h))
+    # Each player fires many overlapping boxes; keep the strongest one per person.
+    people: list[tuple[float, float, float, float]] = []
+    for s, cx, cy, h in sorted(found, reverse=True):
+        if all(abs(cx - x) > h / 3 or abs(cy - y) > h / 3 for _, x, y, _ in people):
+            people.append((s, cx, cy, h))
+    return [(cx, h) for _, cx, _, h in people]
 
 
-def track(
-    detections: list[tuple[list[tuple[float, float, float]], float | None]], width: int
-) -> list[float]:
-    """Smoothed horizontal centre (0 to 1) per frame: the ball when its path is plausible,
-    otherwise the middle of the players, otherwise the previous position."""
+def track(detections: list[list[tuple[float, float]]], width: int) -> list[float]:
+    """Smoothed horizontal centre (0 to 1) per frame: the middle of the players on court.
+
+    The ball is not tracked: a general detector mistakes heads and logos for it.
+    """
     raw: list[float] = []
-    last_ball: float | None = None
-    for people, ball in detections:
-        previous = raw[-1] if raw else 0.5
-        if ball is not None and (last_ball is None or abs(ball - last_ball) < 0.25 * width):
-            target = ball / width
-            last_ball = ball
-        elif people:
-            target = float(np.median([p[0] for p in people])) / width
-            last_ball = None
-        else:
-            target = previous
-        raw.append(target)
-    # A centred moving average, then a pan speed limit, keeps the virtual camera steady.
-    smooth = [float(np.mean(raw[max(0, i - 2) : i + 3])) for i in range(len(raw))]
+    for people in detections:
+        raw.append(
+            float(np.median([x for x, _ in people])) / width
+            if people
+            else (raw[-1] if raw else 0.5)
+        )
+    # A short centred average starts moving slightly before the play does; a pan limit
+    # stops jolts when a camera cut changes who is in frame.
+    smooth = [float(np.mean(raw[max(0, i - 1) : i + 2])) for i in range(len(raw))]
     for i in range(1, len(smooth)):
-        step = smooth[i] - smooth[i - 1]
-        smooth[i] = smooth[i - 1] + max(-0.12, min(0.12, step))
+        smooth[i] = smooth[i - 1] + max(-0.2, min(0.2, smooth[i] - smooth[i - 1]))
     return smooth
 
 

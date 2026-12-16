@@ -395,13 +395,23 @@ def _transition(kind: str, index: int, count: int, length: float) -> str:
     raise MediaError("Choose a cut, flash or dip transition.")
 
 
-def _framing(fit: str, width: int, height: int, focus: tuple = (), offset: float = 0.0) -> str:
+def _framing(
+    fit: str, width: int, height: int, focus: tuple = (), offset: float = 0.0, tag: str = ""
+) -> str:
     if fit == "cover" and focus:
-        ratio = f"({width}/{height})"
-        return (
+        # A 9:16 slice of a wide shot loses shooters away from the crowd of players, so
+        # vertical output shows a square window over a blurred copy of the same footage.
+        ratio = "1" if height > width else f"({width}/{height})"
+        window = (
             f"crop=w='min(iw,iw*{ratio}/dar)':h='min(ih,ih*dar/{ratio})'"
-            f":x='max(0,min(iw-ow,({_track(focus, offset)})*iw-ow/2))':y='(ih-oh)/2',"
-            f"scale={width}:{height},setsar=1"
+            f":x='max(0,min(iw-ow,({_track(focus, offset)})*iw-ow/2))':y='(ih-oh)/2'"
+        )
+        if height <= width:
+            return f"{window},scale={width}:{height},setsar=1"
+        return (
+            f"split[bg{tag}][fg{tag}];[bg{tag}]{_framing('cover', width, height)},"
+            f"boxblur=20:2[bb{tag}];[fg{tag}]{window},scale={width}:{width},setsar=1[ff{tag}];"
+            f"[bb{tag}][ff{tag}]overlay=0:(H-h)/2"
         )
     if fit == "cover":
         # Crop in source pixels first to avoid scaling ultra-wide frames to huge buffers.
@@ -551,7 +561,7 @@ def render(
         args.extend(["-t", f"{length + offset:.6f}", "-i", str(clip.path.absolute())])
         filters.append(
             f"[{i}:V:0]trim=start={offset:.6f},setpts=PTS-STARTPTS,fps=30,"
-            f"{_framing(clip.fit, width, height, clip.focus, clip.start)},"
+            f"{_framing(clip.fit, width, height, clip.focus, clip.start, str(i))},"
             f"{look + ',' if look else ''}"
             f"{_transition(transition, i, len(clips), length)}"
             f"format=yuv420p[v{i}]"
