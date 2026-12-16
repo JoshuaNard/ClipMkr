@@ -25,7 +25,7 @@ Use a shorter timeline or 720 × 1280 if a job exceeds available CPU or memory. 
 
 After probing, each import records scene cuts (FFmpeg scene score above 0.3 at 5 fps on a 160-pixel-wide copy) and the RMS loudness of every second of audio. This needs one extra decode of the file. If it fails or times out, the import still succeeds, and that video can't be turned into shorts until it is uploaded again.
 
-**Transcribe speech** on a file queues a worker job. FFmpeg decodes 10-minute chunks of mono 16 kHz audio, and [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs the multilingual `base` model on the CPU with int8 weights. The first job downloads the model (about 150 MB) into `MEDIA_ROOT/models` from Hugging Face; no account or key is needed and no audio leaves the machine. Expect roughly 5–10 minutes of CPU time per hour of speech. A word that straddles a chunk boundary can be lost.
+**Transcribe speech** on a file queues a worker job. FFmpeg decodes 10-minute chunks of mono 16 kHz audio, and [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs the multilingual `base` model on the CPU with int8 weights. The first job downloads the model (about 150 MB) into `MEDIA_ROOT/models` from Hugging Face; no account or key is needed and no audio leaves the machine. Expect several minutes of CPU time per hour of speech, depending on the processor. A word that straddles a chunk boundary can be lost.
 
 ## Captions and shorts
 

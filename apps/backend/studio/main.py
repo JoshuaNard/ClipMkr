@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import storage, worker
 from .config import settings
+from .release import router as release
 from .routes import api
 
 log = logging.getLogger("studio.api")
@@ -107,6 +108,7 @@ app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=[host.strip() for host in settings.studio_hosts.split(",")]
 )
 app.include_router(api)
+app.include_router(release)
 
 if settings.static_root:
     static = Path(settings.static_root).resolve()

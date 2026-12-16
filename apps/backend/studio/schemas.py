@@ -1,8 +1,15 @@
 from datetime import UTC, date, datetime
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class Input(BaseModel):
@@ -10,6 +17,17 @@ class Input(BaseModel):
 
 
 Style = Literal["clean", "cinematic", "punchy"]
+Platform = Literal["youtube", "tiktok", "instagram"]
+Color = Annotated[str, StringConstraints(pattern=r"^[0-9A-Fa-f]{6}$")]
+
+
+class BrandStyle(Input):
+    """A brand's look, copied into the timeline so later brand edits never alter a version."""
+
+    id: UUID
+    name: str = Field(min_length=1, max_length=60)
+    watermark: str | None = Field(default=None, max_length=60)
+    caption_color: Color = "FFFFFF"
 
 
 class PromptInput(Input):
@@ -84,6 +102,7 @@ class Timeline(Input):
     clips: list[ClipSpec] = Field(max_length=50)
     style: Style = "clean"
     captions: list[Caption] = Field(default_factory=list, max_length=1000)
+    brand: BrandStyle | None = None
     soundtrack_id: UUID | None = None
     source_volume: float = Field(default=1, ge=0, le=1)
     music_volume: float = Field(default=0.35, ge=0, le=1)
@@ -147,6 +166,7 @@ class Attribution(BaseModel):
 
 class AssetView(Record):
     provenance: Attribution | None = None
+    rights: "Rights | None" = None
     name: str
     size: int
     sha256: str
@@ -170,3 +190,79 @@ class JobView(Record):
     asset_id: UUID | None
     progress: int
     error: str | None
+
+
+class BrandInput(Input):
+    name: str = Field(min_length=1, max_length=60)
+    watermark: str | None = Field(default=None, max_length=60)
+    caption_color: Color = "FFFFFF"
+
+
+class BrandView(Record, BrandInput):
+    pass
+
+
+class AccountInput(Input):
+    platform: Platform
+    handle: str = Field(pattern=r"^@?[\w.\-]{1,100}$")
+    brand_id: UUID | None = None
+
+
+class AccountView(Record, AccountInput):
+    pass
+
+
+class Rights(Input):
+    """What the operator holds for a source. Empty platform or account lists mean any."""
+
+    basis: Literal["owned", "licensed", "explicitly_authorized", "public_domain"]
+    holder: str = Field(min_length=1, max_length=120)
+    platforms: list[Platform] = Field(default_factory=list)
+    accounts: list[UUID] = Field(default_factory=list, max_length=50)
+    expires: date | None = None
+    note: str = Field(default="", max_length=500)
+
+
+class ClaimInput(Input):
+    asset_id: UUID
+    account_id: UUID | None = None
+    claimant: str = Field(min_length=1, max_length=120)
+    detail: str = Field(default="", max_length=1000)
+
+
+class ClaimView(Record, ClaimInput):
+    status: Literal["open", "released", "upheld"]
+
+
+class ClaimUpdate(Input):
+    status: Literal["open", "released", "upheld"]
+
+
+class ApprovalInput(Input):
+    job_id: UUID
+    account_id: UUID
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=5000)
+    scheduled_at: datetime | None = None
+    confirm: Literal[True]
+
+
+class ApprovalView(Record):
+    job_id: UUID
+    account_id: UUID
+    export_sha256: str
+    title: str
+    description: str
+    scheduled_at: datetime | None
+    status: Literal["approved", "revoked"]
+    problems: list[str] = Field(default_factory=list)
+    valid: bool = False
+
+
+class Destination(BaseModel):
+    account: AccountView
+    routed: bool
+    problems: list[str]
+
+
+AssetView.model_rebuild()

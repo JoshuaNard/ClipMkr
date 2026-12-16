@@ -359,14 +359,27 @@ def _framing(fit: str, width: int, height: int) -> str:
     raise MediaError("Choose cover or contain for each clip.")
 
 
-def _ass(captions: list[tuple[float, float, str]], width: int, height: int) -> str:
-    """Bottom-centred bold captions. Text goes in a file, never into the filter graph."""
+def _ass(
+    captions: list[tuple[float, float, str]],
+    width: int,
+    height: int,
+    duration: float,
+    watermark: str | None = None,
+    color: str = "FFFFFF",
+) -> str:
+    """Bottom-centred bold captions and a corner watermark. Text never enters the filter graph."""
 
     def stamp(seconds: float) -> str:
         cs = round(seconds * 100)
         return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
 
+    def clean(text: str) -> str:
+        # Braces and backslashes are ASS override syntax, never spoken words.
+        safe = text.replace("\\", "/").replace("{", "(").replace("}", ")")
+        return " ".join(safe.split())
+
     size = round(height * 0.045)
+    bgr = color[4:6] + color[2:4] + color[0:2]
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -376,17 +389,18 @@ def _ass(captions: list[tuple[float, float, str]], width: int, height: int) -> s
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, Bold, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV",
-        f"Style: Caption,DejaVu Sans,{size},&H00FFFFFF,&H00000000,1,{max(2, size // 12)},"
+        f"Style: Caption,DejaVu Sans,{size},&H00{bgr},&H00000000,1,{max(2, size // 12)},"
         f"0,2,{width // 12},{width // 12},{round(height * 0.18)}",
+        f"Style: Mark,DejaVu Sans,{round(size * 0.6)},&H40FFFFFF,&H80000000,1,1,"
+        f"0,9,{width // 20},{width // 20},{height // 30}",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Text",
     ]
+    if watermark:
+        lines.append(f"Dialogue: 1,{stamp(0)},{stamp(duration)},Mark,{clean(watermark)}")
     for start, end, text in captions:
-        # Braces and backslashes are ASS override syntax, never spoken words.
-        safe = text.replace("\\", "/").replace("{", "(").replace("}", ")")
-        safe = " ".join(safe.split())
-        lines.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Caption,{safe}")
+        lines.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Caption,{clean(text)}")
     return "\n".join(lines) + "\n"
 
 
@@ -448,6 +462,8 @@ def render(
     progress: Callable[[int], None],
     style: Literal["clean", "cinematic", "punchy"] = "clean",
     captions: list[tuple[float, float, str]] | None = None,
+    watermark: str | None = None,
+    caption_color: str = "FFFFFF",
 ) -> None:
     """Encode once, verify the partial file, then atomically expose the finished MP4."""
     if not clips or not all(0 <= v <= 1 for v in (source_volume, music_volume)):
@@ -490,7 +506,7 @@ def render(
     streams = "".join(f"[v{i}][a{i}]" for i in range(len(clips)))
     filters.append(f"{streams}concat=n={len(clips)}:v=1:a=1[outv][source]")
     video_out = "[outv]"
-    if captions:
+    if captions or watermark:
         # FFmpeg runs inside the stage directory, so the file name needs no escaping.
         filters.append("[outv]ass=filename=captions.ass[captioned]")
         video_out = "[captioned]"
@@ -516,8 +532,9 @@ def render(
 
     with tempfile.TemporaryDirectory(dir=output.parent) as stage:
         partial = Path(stage).absolute() / "render.mp4"
-        if captions:
-            (Path(stage) / "captions.ass").write_text(_ass(captions, width, height), "utf-8")
+        if captions or watermark:
+            subtitles = _ass(captions or [], width, height, duration, watermark, caption_color)
+            (Path(stage) / "captions.ass").write_text(subtitles, "utf-8")
         args.extend(
             [
                 "-filter_complex",

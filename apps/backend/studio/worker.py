@@ -1,5 +1,6 @@
 """Durable job dispatch and processing. Broker messages contain UUIDs only."""
 
+import hashlib
 import logging
 from datetime import timedelta
 from time import monotonic
@@ -149,6 +150,8 @@ def run_render(job: Job, attempt: UUID) -> None:
         progress,
         style=timeline.style,
         captions=[(c.start, c.end, c.text) for c in timeline.captions],
+        watermark=timeline.brand.watermark if timeline.brand else None,
+        caption_color=timeline.brand.caption_color if timeline.brand else "FFFFFF",
     )
 
 
@@ -279,7 +282,10 @@ def execute(key: str) -> None:
                 if info.kind == "video":
                     scratch.replace(storage.poster(job.asset_id))
             else:
-                db.get_one(Job, job_id).output_size = scratch.stat().st_size
+                finished = db.get_one(Job, job_id)
+                finished.output_size = scratch.stat().st_size
+                with scratch.open("rb") as export:
+                    finished.output_sha256 = hashlib.file_digest(export, "sha256").hexdigest()
                 scratch.replace(storage.output(job_id))
         log.info('{"event":"job_complete","job":"%s"}', job_id)
     except Interrupted:

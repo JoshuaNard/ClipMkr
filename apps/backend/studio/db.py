@@ -10,9 +10,11 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     UniqueConstraint,
     create_engine,
     event,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -64,6 +66,7 @@ class Asset(Base):
     provenance: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     analysis: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     transcript: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    rights: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
 
     @property
     def analyzed(self) -> bool:
@@ -118,3 +121,61 @@ class Job(Base):
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     output_size: Mapped[int | None] = mapped_column(BigInteger)
     plan: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    output_sha256: Mapped[str | None]
+
+
+class Brand(Base):
+    __tablename__ = "brands"
+    name: Mapped[str] = mapped_column(unique=True)
+    watermark: Mapped[str | None]
+    caption_color: Mapped[str] = mapped_column(default="FFFFFF")
+
+
+class Account(Base):
+    """A publishing destination. Phase 3 stores no credentials and cannot upload."""
+
+    __tablename__ = "accounts"
+    __table_args__ = (
+        UniqueConstraint("platform", "handle"),
+        CheckConstraint("platform in ('youtube','tiktok','instagram')"),
+    )
+    platform: Mapped[str]
+    handle: Mapped[str]
+    brand_id: Mapped[UUID | None] = mapped_column(ForeignKey("brands.id"))
+
+
+class Claim(Base):
+    """A rights claim against a source. Open and upheld claims block approval."""
+
+    __tablename__ = "claims"
+    __table_args__ = (CheckConstraint("status in ('open','released','upheld')"),)
+    asset_id: Mapped[UUID] = mapped_column(ForeignKey("assets.id"), index=True)
+    account_id: Mapped[UUID | None] = mapped_column(ForeignKey("accounts.id"))
+    claimant: Mapped[str]
+    detail: Mapped[str] = mapped_column(default="")
+    status: Mapped[str] = mapped_column(default="open")
+
+
+class Approval(Base):
+    """Operator sign-off bound to one export file, one destination and fixed metadata."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        CheckConstraint("status in ('approved','revoked')"),
+        # At most one live approval per export and destination prevents duplicate uploads.
+        Index(
+            "uq_approvals_live",
+            "account_id",
+            "export_sha256",
+            unique=True,
+            sqlite_where=text("status = 'approved'"),
+            postgresql_where=text("status = 'approved'"),
+        ),
+    )
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"))
+    export_sha256: Mapped[str]
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("accounts.id"))
+    title: Mapped[str]
+    description: Mapped[str] = mapped_column(default="")
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(default="approved")
