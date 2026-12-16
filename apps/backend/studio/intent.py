@@ -20,22 +20,24 @@ def _tidy(value: str) -> str:
     return value.strip(" \t\n-:,.!?\"'“”")
 
 
+ALIASES = {
+    "library": "local",
+    "local library": "local",
+    "media library": "local",
+    "uploads": "local",
+    "uploaded clips": "local",
+    "clips": "local",
+    "local files": "local",
+    "wikimedia": "commons",
+    "wikimedia commons": "commons",
+    "internet": "online",
+    "web": "online",
+}
+
+
 def _source(name: str, available: list[str]) -> str:
     name = _tidy(name).casefold().removeprefix("the ").removeprefix("my ")
-    aliases = {
-        "library": "local",
-        "local library": "local",
-        "media library": "local",
-        "uploads": "local",
-        "uploaded clips": "local",
-        "clips": "local",
-        "local files": "local",
-        "wikimedia": "commons",
-        "wikimedia commons": "commons",
-        "internet": "online",
-        "web": "online",
-    }
-    name = aliases.get(name, name)
+    name = ALIASES.get(name, name)
     if name not in {"auto", "online", "local", *available}:
         raise ValueError(
             "That footage source isn't configured. Choose an available source or upload authorized clips."

@@ -80,7 +80,7 @@ def _import(candidate: sources.Candidate, checkpoint: Callable[[], None]) -> Ass
         raise media.MediaError("This source is no longer permitted.")
     asset = Asset(
         id=uuid4(),
-        name=candidate.title[:220] + candidate.suffix,
+        name=candidate.title.removesuffix(candidate.suffix)[:220] + candidate.suffix,
         provenance=candidate.model_dump(mode="json"),
     )
     path = storage.original(asset)
@@ -94,8 +94,6 @@ def _import(candidate: sources.Candidate, checkpoint: Callable[[], None]) -> Ass
                 raise media.MediaError("The media library is full.")
             size = sources.download(candidate, stream, limit)
             checkpoint()
-            if size > limit:
-                raise media.MediaError("The download exceeds the media limit.")
             stream.seek(0)
             storage.store(asset, stream, size)
         info = media.probe(path)

@@ -17,6 +17,8 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from .intent import ALIASES
+
 _COMMONS = "https://commons.wikimedia.org/w/api.php"
 _UPLOADS = "https://upload.wikimedia.org/wikipedia/commons/"
 _PUBLIC_LICENSES = {"cc0": "CC0", "pd": "Public domain"}
@@ -76,19 +78,7 @@ def _catalogs() -> dict[str, str]:
         key: url
         for key, url in configured.items()
         if re.fullmatch("[a-z][a-z0-9_-]{0,31}", key)
-        and key
-        not in {
-            "local",
-            "commons",
-            "auto",
-            "all",
-            "online",
-            "library",
-            "uploads",
-            "wikimedia",
-            "internet",
-            "web",
-        }
+        and key not in {"local", "commons", "auto", "all", "online", *ALIASES}
         and isinstance(url, str)
         and _valid_url(url)
     }
@@ -151,7 +141,7 @@ def _fetch(url: str, stream: BinaryIO, limit: int, *, video: bool) -> int:
     target = urlsplit(url)
     deadline = time.monotonic() + (60 if video else 15)
     headers = {
-        "User-Agent": "ClipMkr/0.2 (https://github.com/JoshuaNard/ClipMkr)",
+        "User-Agent": "ClipMkr/0.2",
         "Accept": "video/*, application/ogg, application/octet-stream"
         if video
         else "application/json",
