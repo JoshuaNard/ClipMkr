@@ -30,6 +30,22 @@ class EditSpec(Input):
     duration: int = Field(default=30, ge=1, le=120)
 
 
+class ShortsInput(Input):
+    count: int = Field(default=3, ge=1, le=10)
+    duration: int = Field(default=30, ge=5, le=120)
+    style: Style = "punchy"
+    width: int = 1080
+    height: int = 1920
+
+
+class SearchHit(BaseModel):
+    asset_id: UUID
+    name: str
+    start: float
+    end: float
+    text: str
+
+
 class Plan(Input):
     request: PromptInput
     spec: EditSpec

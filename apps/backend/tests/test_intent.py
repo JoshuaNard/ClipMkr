@@ -142,3 +142,12 @@ def test_captions_follow_cuts_in_output_time() -> None:
     ]
     # "one" starts before the cut and "four" ends after it, so both are left out.
     assert result == [(3.1, 3.8, "two three")]
+
+
+def test_moments_pick_loud_windows_without_overlap() -> None:
+    loudness = [-50.0] * 100
+    loudness[40:50] = [-10.0] * 10
+    loudness[80:90] = [-20.0] * 10
+    picks = planner.moments(100, {"loudness": loudness, "scenes": [41.0]}, 10, 2)
+    assert picks == [(40.0, 50.0), (80.0, 90.0)]
+    assert planner.moments(8, {"loudness": [], "scenes": []}, 10, 3) == [(0.0, 8)]

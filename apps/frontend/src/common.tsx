@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
@@ -141,27 +141,52 @@ function AssetActions({ asset }: { asset: Asset }) {
     mutationFn: () => api<Job>("/assets/" + asset.id + "/transcribe", "POST"),
     onSuccess: () => client.invalidateQueries({ queryKey: ["jobs"] }),
   });
+  const navigate = useNavigate();
+  const shorts = useMutation({
+    mutationFn: () => api("/assets/" + asset.id + "/shorts", "POST", {}),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["projects"] });
+      navigate("/projects");
+    },
+  });
   const running = jobs.some(
     (j) => j.kind === "transcribe" && j.asset_id === asset.id && active(j),
   );
-  if (!asset.has_audio) return null;
+  const long = asset.kind === "video" && (asset.duration ?? 0) > 30;
+  if (!asset.has_audio && !long) return null;
   return (
     <div className="row flex-wrap mt-4">
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={running || transcribe.isPending}
-        onClick={() => transcribe.mutate()}
-      >
-        {running
-          ? "Transcribing…"
-          : asset.transcribed
-            ? "Transcribe again"
-            : "Transcribe speech"}
-      </Button>
-      {transcribe.error && (
+      {long && (
+        <Button
+          size="sm"
+          disabled={!asset.analyzed || shorts.isPending}
+          title={
+            asset.analyzed
+              ? "Create three 30-second vertical projects from the loudest moments"
+              : "Upload again to analyze scenes"
+          }
+          onClick={() => shorts.mutate()}
+        >
+          Make shorts
+        </Button>
+      )}
+      {asset.has_audio && (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={running || transcribe.isPending}
+          onClick={() => transcribe.mutate()}
+        >
+          {running
+            ? "Transcribing…"
+            : asset.transcribed
+              ? "Transcribe again"
+              : "Transcribe speech"}
+        </Button>
+      )}
+      {(transcribe.error ?? shorts.error) && (
         <p className="error" role="alert">
-          {transcribe.error.message}
+          {(transcribe.error ?? shorts.error)?.message}
         </p>
       )}
     </div>

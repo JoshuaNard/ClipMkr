@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -17,12 +17,15 @@ from .db import Asset, Job, Project, Version, get_session, now, sessions
 from .schemas import (
     AssetView,
     Caption,
+    ClipSpec,
     JobView,
     Plan,
     ProjectInput,
     ProjectView,
     PromptInput,
     RenderInput,
+    SearchHit,
+    ShortsInput,
     Timeline,
     UpdateProject,
 )
@@ -190,6 +193,57 @@ def create_project(data: ProjectInput, db: Db) -> ProjectView:
     db.add(project)
     db.flush()
     return snapshot(db, project, data.timeline)
+
+
+@api.post("/assets/{key}/shorts", status_code=201)
+def make_shorts(key: UUID, data: ShortsInput, db: Db) -> list[ProjectView]:
+    asset = ready(db, key)
+    if asset.kind != "video" or not asset.duration:
+        raise HTTPException(422, "Choose a video to convert.")
+    if asset.analysis is None:
+        raise HTTPException(409, "This video was imported before scene analysis. Upload it again.")
+    transcripts = {key: asset.transcript} if asset.transcript else {}
+    made = []
+    for i, (start, end) in enumerate(
+        planner.moments(asset.duration, asset.analysis, data.duration, data.count)
+    ):
+        clips = [ClipSpec(asset_id=key, start=start, end=end)]
+        timeline = Timeline(
+            clips=clips,
+            style=data.style,
+            width=data.width,
+            height=data.height,
+            captions=planner.captions(clips, transcripts),
+        )
+        stamp = f"{int(start) // 60}:{int(start) % 60:02}"
+        name = f"{Path(asset.name).stem[:90]} · moment {i + 1} ({stamp})"
+        made.append(create_project(ProjectInput(name=name, timeline=timeline), db))
+    return made
+
+
+@api.get("/search")
+def search(db: Db, q: Annotated[str, Query(min_length=2, max_length=200)]) -> list[SearchHit]:
+    """Match every query word in file names, catalog tags and transcript segments."""
+    # shortcut: word matching over every transcript per query; add pgvector embeddings when
+    # meaning-based search or a large library needs it.
+    terms = set(intent.words(q))
+    hits: list[SearchHit] = []
+    for asset in db.scalars(select(Asset).where(Asset.status == "ready")):
+        label = asset.name + " " + " ".join((asset.provenance or {}).get("tags", []))
+        if terms <= set(intent.words(label)):
+            hits.append(SearchHit(asset_id=asset.id, name=asset.name, start=0, end=0, text=""))
+        for segment in (asset.transcript or {}).get("segments", []):
+            if terms <= set(intent.words(segment["text"])):
+                hits.append(
+                    SearchHit(
+                        asset_id=asset.id,
+                        name=asset.name,
+                        start=segment["start"],
+                        end=segment["end"],
+                        text=segment["text"],
+                    )
+                )
+    return hits[:100]
 
 
 @api.put("/projects/{key}")

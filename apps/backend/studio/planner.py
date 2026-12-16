@@ -281,3 +281,28 @@ def captions(clips: list[ClipSpec], transcripts: dict[UUID, dict]) -> list[Capti
                     group = []
         offset += clip.end - clip.start
     return result[:1000]
+
+
+def moments(
+    duration: float, analysis: dict, length: float, count: int
+) -> list[tuple[float, float]]:
+    """Pick the loudest non-overlapping windows, starting on scene cuts or every 5 seconds."""
+    if duration <= length:
+        return [(0.0, duration)]
+    loudness, scenes = analysis.get("loudness", []), analysis.get("scenes", [])
+    starts = sorted({*scenes, *range(0, int(duration - length) + 1, 5)})
+    scored = []
+    for start in starts:
+        if start + length > duration:
+            continue
+        window = loudness[int(start) : int(start + length)]
+        cuts = sum(start < s < start + length for s in scenes)
+        # Loud crowd or commentary dominates; scene changes break ties toward action.
+        scored.append(((sum(window) / len(window) if window else 0) + 0.5 * cuts, start))
+    picked: list[float] = []
+    for _, start in sorted(scored, reverse=True):
+        if all(abs(start - other) >= length for other in picked):
+            picked.append(start)
+            if len(picked) == count:
+                break
+    return [(float(s), float(s) + length) for s in sorted(picked)]

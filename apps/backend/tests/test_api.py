@@ -316,3 +316,31 @@ def test_transcribe_job(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> 
     worker.execute(job["id"])
     assert client.get("/api/jobs").json()[0]["status"] == "failed"
     assert client.get("/api/assets").json()[0]["status"] == "ready"
+
+
+def test_shorts_and_transcript_search(client: TestClient) -> None:
+    key = upload_ready(client, "Full game.mp4", VIDEO)
+    with db.sessions.begin() as session:
+        asset = session.get_one(db.Asset, UUID(key))
+        asset.transcript = {
+            "language": "en",
+            "segments": [
+                {
+                    "start": 0.5,
+                    "end": 1.5,
+                    "text": "What a block",
+                    "words": [[0.5, 0.8, "What"], [0.8, 0.9, "a"], [0.9, 1.5, "block"]],
+                },
+            ],
+        }
+    hits = client.get("/api/search", params={"q": "BLOCK"}).json()
+    assert [(h["asset_id"], h["start"], h["text"]) for h in hits] == [(key, 0.5, "What a block")]
+    assert len(client.get("/api/search", params={"q": "full game"}).json()) == 1
+    assert client.get("/api/search", params={"q": "x"}).status_code == 422
+
+    made = client.post(f"/api/assets/{key}/shorts", json={"count": 3, "duration": 5}).json()
+    assert len(made) == 1 and made[0]["name"] == "Full game · moment 1 (0:00)"
+    timeline = made[0]["timeline"]
+    assert timeline["clips"][0]["end"] == pytest.approx(2.5, abs=0.05)
+    assert [c["text"] for c in timeline["captions"]] == ["What a block"]
+    assert client.post(f"/api/assets/{key}/shorts", json={"count": 11}).status_code == 422

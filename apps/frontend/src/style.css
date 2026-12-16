@@ -1183,3 +1183,15 @@ dialog audio {
   flex: 1;
   min-width: 0;
 }
+.spoken {
+  padding: 16px 20px;
+  margin-bottom: 20px;
+}
+.spoken a {
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.spoken a:hover {
+  color: #f1f3fa;
+}

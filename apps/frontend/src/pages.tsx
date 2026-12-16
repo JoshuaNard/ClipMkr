@@ -14,7 +14,8 @@ import {
   Search,
   SlidersHorizontal,
 } from "lucide-react";
-import { useStudio } from "./api";
+import { useQuery } from "@tanstack/react-query";
+import { api, useStudio } from "./api";
 import {
   active,
   bytes,
@@ -23,6 +24,7 @@ import {
   time,
   outputs,
   type Project,
+  type SearchHit,
 } from "./domain";
 import { AssetCard, Empty, Heading, JobRow, NewEdit, Thumb } from "./common";
 import { Button } from "./components/ui/button";
@@ -184,6 +186,13 @@ export function Library() {
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState("all");
   const navigate = useNavigate();
+  const query = search.trim();
+  const spoken = useQuery({
+    queryKey: ["search", query],
+    queryFn: () => api<SearchHit[]>("/search?q=" + encodeURIComponent(query)),
+    enabled: query.length >= 2,
+    select: (hits) => hits.filter((h) => h.text),
+  });
   const visible = assets.filter(
     (a) =>
       (kind === "all" || a.kind === kind) &&
@@ -204,7 +213,7 @@ export function Library() {
           <input
             type="search"
             aria-label="Search media"
-            placeholder="Search file names"
+            placeholder="Search file names and speech"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -220,6 +229,18 @@ export function Library() {
           <option value="audio">Audio</option>
         </select>
       </div>
+      {!!spoken.data?.length && (
+        <section className="panel spoken" aria-label="Spoken matches">
+          <h2>Said in your footage</h2>
+          {spoken.data.map((hit, i) => (
+            <Link key={i} className="row" to={"/create?asset=" + hit.asset_id}>
+              <span className="muted tabular-nums">{time(hit.start)}</span>
+              <span className="flex-1 min-w-0">“{hit.text}”</span>
+              <span className="muted truncate">{hit.name}</span>
+            </Link>
+          ))}
+        </section>
+      )}
       {visible.length ? (
         <div className="asset-grid">
           {visible.map((a) => (

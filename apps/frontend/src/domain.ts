@@ -28,6 +28,13 @@ export type Clip = {
   fit: "cover" | "contain";
   volume?: number;
 };
+export type SearchHit = {
+  asset_id: string;
+  name: string;
+  start: number;
+  end: number;
+  text: string;
+};
 export type Caption = { start: number; end: number; text: string };
 export type Timeline = {
   style?: EditStyle;
