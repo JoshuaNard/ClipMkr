@@ -9,6 +9,10 @@ Open [interactive API docs](http://127.0.0.1:8000/api/docs) or fetch `/api/opena
 | GET /assets | Newest uploads first with metadata and import errors |
 | GET /sources | `local` followed by configured online sources, see [Sources](SOURCES.md) |
 | POST /prompts | Queue a prompt edit: `prompt`, optional `source`, `soundtrack_id`, `asset_ids` and IANA `timezone`. Returns 202 with a `plan` job. On success the job carries `project_id` and version 1. |
+| POST /assets/{id}/transcribe | Queue a `transcribe` job for a ready file with audio. 409 while one is already queued or running. |
+| POST /assets/{id}/shorts | Create projects from the loudest moments of an analyzed video. Optional `count` (1–10, default 3), `duration` (5–120 s, default 30), `style`, `width` and `height`. Returns the new projects. |
+| GET /search?q= | Up to 100 hits where every query word appears in a file name, catalog tags or a transcript segment. Transcript hits include start and end seconds. |
+| POST /captions | Send a timeline. Returns captions mapped from transcribed words inside its cuts, in output time. Nothing is saved. |
 | GET /assets/{id}/file or /thumbnail | Original or JPEG poster for a ready asset |
 | POST /projects | Create a project with a name and timeline. Returns version 1. |
 | GET /projects | Most recently edited projects first with current timelines |
@@ -27,9 +31,10 @@ Example create request, replacing the sample UUID with a ready video asset from 
   "name": "Field notes",
   "timeline": {
     "clips": [
-      {"asset_id": "f251f6da-5da2-47ce-a0cc-b9aa49bd4644", "start": 0.2, "end": 1.6, "fit": "cover"}
+      {"asset_id": "f251f6da-5da2-47ce-a0cc-b9aa49bd4644", "start": 0.2, "end": 1.6, "fit": "cover", "volume": 1}
     ],
     "style": "clean",
+    "captions": [{"start": 0.3, "end": 1.1, "text": "Field notes"}],
     "soundtrack_id": null,
     "source_volume": 1,
     "music_volume": 0.35,
@@ -39,4 +44,4 @@ Example create request, replacing the sample UUID with a ready video asset from 
 }
 ```
 
-Trim times are fractional seconds. Use cover for a centered crop or contain for black padding. Gains are 0 to 1. Style is clean, cinematic or punchy. Set soundtrack_id to an uploaded audio UUID. Remote assets carry `provenance` and are refused with 403 when their source is no longer permitted. Up to 50 cuts, each at least 0.1 seconds, may total one hour. Empty projects are allowed until rendering. A job moves from queued to running and then succeeded or failed. Cancelled and failed work can return to queued. Import failures are also shown on the asset. Errors use the FastAPI detail field.
+Trim times are fractional seconds. Use cover for a centered crop or contain for black padding. Gains are 0 to 1. Style is clean, cinematic or punchy. Clip volume is 0 to 1. Captions use output time, up to 1,000 entries of up to 200 characters. Assets report `analyzed` and `transcribed`. Set soundtrack_id to an uploaded audio UUID. Remote assets carry `provenance` and are refused with 403 when their source is no longer permitted. Up to 50 cuts, each at least 0.1 seconds, may total one hour. Empty projects are allowed until rendering. A job moves from queued to running and then succeeded or failed. Cancelled and failed work can return to queued. Import failures are also shown on the asset. Errors use the FastAPI detail field.
